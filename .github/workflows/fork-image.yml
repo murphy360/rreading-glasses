@@ -1,7 +1,8 @@
 name: fork-image
 
-# Fork only: publishes ghcr.io/<owner>/rreading-glasses:goodreads (linux/amd64)
-# from pushes to main. See FORK.md. Never offered upstream.
+# Fork only: publishes ghcr.io/<owner>/rreading-glasses:goodreads and
+# :hardcover (linux/amd64) from pushes to main. See FORK.md. Never offered
+# upstream.
 
 on:
   push:
@@ -34,7 +35,8 @@ jobs:
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/build-push-action@v6
+      - name: Goodreads image
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
@@ -44,5 +46,19 @@ jobs:
           tags: |
             ${{ steps.name.outputs.image }}:goodreads
             ${{ steps.name.outputs.image }}:goodreads-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=goodreads
+          cache-to: type=gha,mode=max,scope=goodreads
+
+      - name: Hardcover image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          build-args: RGPATH=./cmd/rghc
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:hardcover
+            ${{ steps.name.outputs.image }}:hardcover-${{ github.sha }}
+          cache-from: type=gha,scope=hardcover
+          cache-to: type=gha,mode=max,scope=hardcover
