@@ -227,8 +227,18 @@ query GetNarratorEditions(
 ) {
   editions(
     where: {
-      contributions: { author_id: { _eq: $id }, contribution: { _in: $roles } }
       book: { book_status_id: { _eq: "1" } }
+      _or: [
+        # Credited on the edition.
+        { contributions: { author_id: { _eq: $id }, contribution: { _in: $roles } } }
+        # Credited only on the book: its audio editions that credit no
+        # narrator of their own (so another narrator's edition is not his).
+        {
+          reading_format_id: { _in: [2, 3] }
+          book: { contributions: { author_id: { _eq: $id }, contribution: { _in: $roles } } }
+          _not: { contributions: { contribution: { _in: $roles } } }
+        }
+      ]
     }
     order_by: [{ release_date: desc_nulls_last }, { id: desc }]
     limit: $limit

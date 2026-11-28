@@ -204,7 +204,7 @@ func TestEditionNarrators(t *testing.T) {
 
 func TestIsNarratorRole(t *testing.T) {
 	t.Parallel()
-	for _, role := range []string{"Narrator", "narrator", "Reading", "reading", "Author/Narrator", "author/narrator", " Narrator "} {
+	for _, role := range []string{"Narrator", "narrator", "Reading", "reading", "Narration", "Reader", "Author/Narrator", "author/narrator", " Narrator "} {
 		assert.True(t, isNarratorRole(role), role)
 	}
 	for _, role := range []string{"", "Author", "Translator", "Illustrator", "Narrated"} {

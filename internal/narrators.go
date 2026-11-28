@@ -45,13 +45,15 @@ const (
 var _narratorRoles = []string{
 	"Narrator", "narrator", "NARRATOR",
 	"Reading", "reading",
+	"Narration", "narration",
+	"Reader", "reader",
 	"Author/Narrator", "Author/narrator", "author/narrator",
 }
 
 // isNarratorRole reports whether a contribution string names a narrator.
 func isNarratorRole(contribution string) bool {
 	switch strings.ToLower(strings.TrimSpace(contribution)) {
-	case "narrator", "reading", "author/narrator":
+	case "narrator", "reading", "narration", "reader", "author/narrator":
 		return true
 	default:
 		return false
