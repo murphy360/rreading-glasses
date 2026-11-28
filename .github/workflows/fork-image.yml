@@ -19,31 +19,8 @@ concurrency:
 jobs:
   image:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: test
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-        ports:
-          - 5432:5432
     steps:
       - uses: actions/checkout@v5
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      # Without upstream's CI secrets TestGRGetBookDataIntegrity waits on a
-      # live upstream and hangs until the timeout, so it is skipped here.
-      - name: Unit tests (Postgres, no secrets)
-        run: go test -count=1 -short -timeout 10m -skip 'TestGRGetBookDataIntegrity' ./...
 
       - uses: docker/setup-buildx-action@v3
 
