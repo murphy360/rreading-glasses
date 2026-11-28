@@ -10,9 +10,9 @@ upstream on its own.
   `ghcr.io/murphy360/rreading-glasses:goodreads`, for `linux/amd64`, on pushes
   to `main`. It is upstream's Goodreads build (`RGPATH=./cmd/rggr`), the same as
   `blampe/rreading-glasses:latest`. Each push also tags `goodreads-<commit>`.
-- Before the image is built, the unit tests run with `-short`, a Postgres
-  service and no secrets. `TestGRGetBookDataIntegrity` is skipped: without
-  upstream's CI secrets it waits on a live upstream until the timeout.
+- Tests are upstream's `ci` workflow, which runs on every pull request. The
+  image workflow does not run them again: run after run, a different
+  timing-sensitive test hung without upstream's CI secrets.
 - No Hardcover image and no `arm64` build. Use upstream's images for those.
 - This workflow and this file are fork-only. They are never offered upstream.
 
