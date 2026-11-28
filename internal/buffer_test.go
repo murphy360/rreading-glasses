@@ -25,11 +25,13 @@ func TestAccumulateEdges(t *testing.T) {
 
 	e := <-consumer
 	assert.Equal(t, edge{kind: authorEdge, parentID: 100, childIDs: newSet(int64(1), int64(2), int64(3))}, e)
+	buf.done(e)
 	time.Sleep(10 * time.Millisecond)
 	assert.Equal(t, 1, buf.len())
 
 	e = <-consumer
 	assert.Equal(t, edge{kind: workEdge, parentID: 100, childIDs: newSet(int64(4))}, e)
+	buf.done(e)
 	time.Sleep(10 * time.Millisecond)
 	assert.Equal(t, 0, buf.len())
 
@@ -42,17 +44,58 @@ func TestAccumulateEdges(t *testing.T) {
 
 	e = <-consumer
 	assert.Equal(t, edge{kind: authorEdge, parentID: 100, childIDs: newSet(int64(5), int64(6), int64(8))}, e)
+	buf.done(e)
 	time.Sleep(10 * time.Millisecond)
 	assert.Equal(t, 2, buf.len())
 
 	e = <-consumer
 	assert.Equal(t, edge{kind: authorEdge, parentID: 200, childIDs: newSet(int64(7))}, e)
+	buf.done(e)
 	time.Sleep(10 * time.Millisecond)
 	assert.Equal(t, 1, buf.len())
 
 	e = <-consumer
 	assert.Equal(t, edge{kind: authorEdge, parentID: 300, childIDs: newSet(int64(9))}, e)
+	buf.done(e)
 	time.Sleep(10 * time.Millisecond)
+	assert.Equal(t, 0, buf.len())
+
+	close(producer)
+
+	_, ok := <-consumer
+	assert.False(t, ok)
+}
+
+// gatedEdgebuf holds pop until release is closed. This lets the consumer
+// finish an edge before accumulate has popped it.
+type gatedEdgebuf struct {
+	edgebuf
+	release chan struct{}
+	popped  chan struct{}
+}
+
+func (b *gatedEdgebuf) pop() edge {
+	<-b.release
+	defer close(b.popped)
+	return b.edgebuf.pop()
+}
+
+func TestAccumulateEdgesDoneBeforePop(t *testing.T) {
+	// The consumer can finish an edge before accumulate pops it. The count
+	// still needs to reach zero, otherwise the pending metric never drains.
+	buf := &gatedEdgebuf{release: make(chan struct{}), popped: make(chan struct{})}
+
+	producer := make(chan edge)
+	consumer := accumulate(producer, buf)
+
+	producer <- edge{kind: workEdge, parentID: 1, childIDs: newSet(int64(2))}
+
+	e := <-consumer
+	buf.done(e)
+	assert.Equal(t, 0, buf.len())
+
+	close(buf.release)
+	<-buf.popped
 	assert.Equal(t, 0, buf.len())
 
 	close(producer)

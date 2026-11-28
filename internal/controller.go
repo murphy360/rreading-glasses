@@ -876,6 +876,7 @@ func (c *Controller) Run(ctx context.Context) {
 			c.metrics.refreshWaitingAdd(-1)
 		}
 		cancel()
+		denormBuf.done(edge)
 		c.metrics.denormWaitingSet(denormBuf.len())
 	}
 }
