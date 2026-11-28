@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,20 +36,57 @@ type batchedgqlclient struct {
 	every     time.Duration  // every controls how often requests are flushed.
 	metrics   *gqlMetrics    // metrics tracks batches and queries sent.
 
+	timeout       time.Duration // timeout bounds one batch request, retries included.
+	strict        bool          // strict fails queries instead of resolving them to empty data. See WithStrictErrors.
+	capacitySplit bool          // capacitySplit splits batches the upstream says are too big. See WithCapacitySplit.
+
 	wrapped graphql.Client
+}
+
+// BatchOption configures a batched GraphQL client.
+type BatchOption func(*batchedgqlclient)
+
+// WithTimeout sets how long one batch request may take, including any retries
+// done by the HTTP client's transport. The default is 60 seconds.
+func WithTimeout(d time.Duration) BatchOption {
+	return func(c *batchedgqlclient) {
+		if d > 0 {
+			c.timeout = d
+		}
+	}
+}
+
+// WithStrictErrors makes a batch fail its queries instead of resolving them to
+// empty data when the response has an error without a path, or has no field
+// for a query at all. Without it those queries look like "not found", which
+// callers may cache.
+func WithStrictErrors() BatchOption {
+	return func(c *batchedgqlclient) { c.strict = true }
+}
+
+// WithCapacitySplit handles upstreams which limit how many top-level fields
+// one request may hold (Hardcover's "burst capacity"). When a batch is
+// rejected as too big it is split and sent again in smaller parts, and the
+// batch size is lowered so later batches fit.
+func WithCapacitySplit() BatchOption {
+	return func(c *batchedgqlclient) { c.capacitySplit = true }
 }
 
 // NewBatchedGraphQLClient creates a batching GraphQL client. Queries are
 // accumulated and executed regularly accurding to the given rate.
-func NewBatchedGraphQLClient(url string, client *http.Client, every time.Duration, batchSize int, reg *prometheus.Registry) (graphql.Client, error) {
+func NewBatchedGraphQLClient(url string, client *http.Client, every time.Duration, batchSize int, reg *prometheus.Registry, opts ...BatchOption) (graphql.Client, error) {
 	wrapped := graphql.NewClient(url, client)
 
 	c := &batchedgqlclient{
-		batchSize: batchSize,
+		batchSize: max(batchSize, 1),
 		wrapped:   wrapped,
 		queue:     []batchedQuery{},
 		metrics:   newGQLMetrics(reg),
 		every:     every,
+		timeout:   60 * time.Second,
+	}
+	for _, opt := range opts {
+		opt(c)
 	}
 
 	go func() {
@@ -100,65 +139,174 @@ func (c *batchedgqlclient) flush(ctx context.Context) {
 	c.metrics.batchesSentInc()
 	c.metrics.queriesSentAdd(int64(len(batch.subscribers)))
 
-	query, vars, err := batch.qb.build()
+	req, err := batch.request()
 	if err != nil {
 		Log(ctx).Error("unable to build query", "err", err)
 		return
 	}
 
-	data := map[string]any{}
-	req := &graphql.Request{
+	// Issue the request in a separate goroutine so we can continue to
+	// accumulate queries without needing to wait for the network call.
+	go c.send(ctx, batch, req)
+}
+
+// request builds the batch's merged query.
+func (b batchedQuery) request() (*graphql.Request, error) {
+	query, vars, err := b.qb.build()
+	if err != nil {
+		return nil, err
+	}
+	return &graphql.Request{
 		Query:     query,
 		Variables: vars,
-		OpName:    batch.qb.op.Name.Value,
-	}
+		OpName:    b.qb.op.Name.Value,
+	}, nil
+}
+
+// send executes one batch and hands each subscriber its result.
+func (c *batchedgqlclient) send(ctx context.Context, batch batchedQuery, req *graphql.Request) {
+	data := map[string]any{}
 	resp := &graphql.Response{
 		Data: &data,
 	}
 
-	// Issue the request in a separate goroutine so we can continue to
-	// accumulate queries without needing to wait for the network call.
-	go func(batch batchedQuery) {
-		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	err := c.wrapped.MakeRequest(reqCtx, req, resp)
+	cancel()
 
-		err := c.wrapped.MakeRequest(ctx, req, resp)
-
-		// Extract any field-level errors, and return them to their
-		// subscribers. We can ignore the top-level err in this case, because
-		// it's just the wrapped version of our response errors.
-		if resp != nil && len(resp.Errors) > 0 {
-			for _, e := range resp.Errors {
-				sub, ok := batch.subscribers[e.Path.String()]
-				if !ok {
-					continue
-				}
-				sub.respC <- gqlStatusErr(e)
-				// Remove our subscriber because we already responded.
-				delete(batch.subscribers, e.Path.String())
-			}
-		} else if err != nil {
-			// For everything else return the status code to all our subscribers.
-			Log(ctx).Warn("batched query error", "count", len(batch.subscribers), "err", err, "resp.Errors", resp.Errors)
-			for _, sub := range batch.subscribers {
-				sub.respC <- gqlStatusErr(err)
+	if c.capacitySplit && len(batch.subscribers) > 1 {
+		if limit, ok := exceedsCapacity(err); ok {
+			for _, part := range c.split(ctx, batch, limit) {
+				c.send(ctx, part.batch, part.req)
 			}
 			return
 		}
+	}
 
-		for id, sub := range batch.subscribers {
-			// TODO: missing response.
-			byt, err := json.Marshal(map[string]any{
-				sub.field: data[id],
-			})
+	// Extract any field-level errors, and return them to their
+	// subscribers. We can ignore the top-level err in this case, because
+	// it's just the wrapped version of our response errors.
+	if resp != nil && len(resp.Errors) > 0 {
+		var unmatched error
+		for _, e := range resp.Errors {
+			sub, ok := batch.subscribers[e.Path.String()]
+			if !ok {
+				unmatched = errors.Join(unmatched, e)
+				continue
+			}
+			sub.respC <- gqlStatusErr(e)
+			// Remove our subscriber because we already responded.
+			delete(batch.subscribers, e.Path.String())
+		}
+		if c.strict && unmatched != nil {
+			// An error we can't attribute to one query may have affected
+			// all of them, so don't hand out partial data as if it were
+			// complete.
+			Log(ctx).Warn("batched query error", "count", len(batch.subscribers), "err", unmatched)
+			for _, sub := range batch.subscribers {
+				sub.respC <- gqlStatusErr(unmatched)
+			}
+			return
+		}
+	} else if err != nil {
+		// For everything else return the status code to all our subscribers.
+		Log(ctx).Warn("batched query error", "count", len(batch.subscribers), "err", err, "resp.Errors", resp.Errors)
+		for _, sub := range batch.subscribers {
+			sub.respC <- gqlStatusErr(err)
+		}
+		return
+	}
+
+	for id, sub := range batch.subscribers {
+		result, ok := data[id]
+		if !ok && c.strict {
+			sub.respC <- fmt.Errorf("batched query: no data for %q", sub.field)
+			continue
+		}
+		byt, err := json.Marshal(map[string]any{
+			sub.field: result,
+		})
+		if err != nil {
+			sub.respC <- err
+			continue
+		}
+
+		sub.respC <- sonic.ConfigStd.Unmarshal(byt, &sub.resp.Data)
+	}
+}
+
+// batchPart is one part of a split batch, ready to send.
+type batchPart struct {
+	batch batchedQuery
+	req   *graphql.Request
+}
+
+// split breaks a batch the upstream rejected as too big into parts of at most
+// limit queries, and lowers the batch size so later batches fit. If limit is
+// unknown, or no smaller than the batch, the batch is halved.
+func (c *batchedgqlclient) split(ctx context.Context, batch batchedQuery, limit int) []batchPart {
+	c.mu.Lock() // Guards batchSize and the shared fragment cache used by add.
+	defer c.mu.Unlock()
+
+	n := len(batch.subscribers)
+	if limit <= 0 || limit >= n {
+		limit = n / 2
+	}
+	limit = max(limit, 1)
+
+	if c.batchSize > limit {
+		Log(ctx).Warn("upstream rejected batch as too big, lowering batch size", "from", c.batchSize, "to", limit)
+		c.batchSize = limit
+	}
+	c.metrics.batchesSplitInc()
+
+	subs := slices.Collect(maps.Values(batch.subscribers))
+	parts := []batchPart{}
+	for chunk := range slices.Chunk(subs, limit) {
+		part := batchedQuery{qb: newQueryBuilder(), subscribers: map[string]*subscription{}}
+		for _, sub := range chunk {
+			id, field, err := part.qb.add(sub.query, sub.vars)
 			if err != nil {
 				sub.respC <- err
 				continue
 			}
-
-			sub.respC <- sonic.ConfigStd.Unmarshal(byt, &sub.resp.Data)
+			sub.field = field
+			part.subscribers[id] = sub
 		}
-	}(batch)
+		if len(part.subscribers) == 0 {
+			continue
+		}
+		req, err := part.request()
+		if err != nil {
+			for _, sub := range part.subscribers {
+				sub.respC <- err
+			}
+			continue
+		}
+		parts = append(parts, batchPart{batch: part, req: req})
+	}
+	return parts
+}
+
+// _capacityRE finds the limit in Hardcover's message, e.g. "This request has
+// 15 top-level fields, which exceeds your tier's burst capacity of 10."
+var _capacityRE = regexp.MustCompile(`burst capacity of (\d+)`)
+
+// exceedsCapacity reports whether err is an upstream refusal because the
+// request held too many top-level fields, and the limit if it said one.
+func exceedsCapacity(err error) (limit int, ok bool) {
+	var httpErr *graphql.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden {
+		return 0, false
+	}
+	msg := httpErr.Error()
+	if !strings.Contains(msg, "request_exceeds_capacity") {
+		return 0, false
+	}
+	if m := _capacityRE.FindStringSubmatch(msg); m != nil {
+		limit, _ = strconv.Atoi(m[1])
+	}
+	return limit, true
 }
 
 // MakeRequest implements graphql.Client.
@@ -212,6 +360,8 @@ func (c *batchedgqlclient) enqueue(
 		resp:  resp,
 		respC: respC,
 		field: field,
+		query: req.Query,
+		vars:  vars,
 	}
 
 	return sub
@@ -224,6 +374,11 @@ type subscription struct {
 	resp  *graphql.Response
 	respC chan error
 	field string
+
+	// query and vars are the caller's original request, kept so the query
+	// can be added to a new batch if this one has to be split.
+	query string
+	vars  map[string]any
 }
 
 // gqlStatusErr translates errors into meaningful status codes. The client
@@ -233,6 +388,10 @@ type subscription struct {
 //
 // The error is returned unchanged if it doesn't include a status code.
 func gqlStatusErr(err error) error {
+	var httpErr *graphql.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 {
+		return errors.Join(err, statusErr(httpErr.StatusCode))
+	}
 	errStr := err.Error()
 	idx := strings.Index(errStr, "Request failed with status code")
 	if idx == -1 {

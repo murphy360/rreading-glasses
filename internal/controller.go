@@ -11,6 +11,7 @@ import (
 	"iter"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -90,7 +91,27 @@ type Controller struct {
 	// workG collects work refreshes.
 	workG errgroup.Group
 
+	// retryIncomplete makes refreshes which failed or found nothing count as
+	// unfinished. See WithIncompleteAuthorRetry.
+	retryIncomplete bool
+	// retryAuthors holds IDs of authors whose last refresh was incomplete,
+	// so their next request refreshes them again.
+	retryAuthors sync.Map
+
 	metrics *controllerMetrics
+}
+
+// ControllerOption configures a Controller.
+type ControllerOption func(*Controller)
+
+// WithIncompleteAuthorRetry stops an incomplete author refresh from being
+// cached as the author's full list of works. A refresh is incomplete if it
+// found no works at all, if the getter reported a failure while listing them
+// (see refreshFailed), or if a work or edition failed to load for a reason
+// that may pass (a 429, a 5XX or a timeout). The author is then refreshed
+// again on its next request.
+func WithIncompleteAuthorRetry() ControllerOption {
+	return func(c *Controller) { c.retryIncomplete = true }
 }
 
 // getter allows alternative implementations of the core logic to be injected.
@@ -170,7 +191,7 @@ func NewUpstream(host string, proxy string) (*http.Client, error) {
 
 // NewController creates a new controller. Background jobs to load author works
 // and editions is bounded to at most 10 concurrent tasks.
-func NewController(cache cache[[]byte], getter getter, persister persister, reg *prometheus.Registry) (*Controller, error) {
+func NewController(cache cache[[]byte], getter getter, persister persister, reg *prometheus.Registry, opts ...ControllerOption) (*Controller, error) {
 	metrics := newControllerMetrics(reg)
 	c := &Controller{
 		cache:     cache,
@@ -187,6 +208,10 @@ func NewController(cache cache[[]byte], getter getter, persister persister, reg 
 
 	c.refreshG.SetLimit(30)
 	c.workG.SetLimit(25) // Sure why not.
+
+	for _, opt := range opts {
+		opt(c)
+	}
 
 	return c, nil
 }
@@ -648,10 +673,14 @@ func (c *Controller) getAuthor(ctx context.Context, authorID int64) (ttlpair, er
 		return ttlpair{bytes: preRefreshBytes, ttl: time.Hour}, nil
 	}
 
+	// An author whose last refresh was incomplete is refreshed again even if
+	// its cache entry is still valid.
+	_, retry := c.retryAuthors.LoadAndDelete(authorID)
+
 	// If we're not refreshing then return the cached value as long as it's
 	// still valid.
 	cachedBytes, ttl, ok := c.cache.GetWithTTL(ctx, AuthorKey(authorID))
-	if ok && ttl > 0 {
+	if ok && ttl > 0 && !retry {
 		if slices.Equal(cachedBytes, _missing) {
 			return ttlpair{}, errNotFound
 		}
@@ -666,6 +695,13 @@ func (c *Controller) getAuthor(ctx context.Context, authorID int64) (ttlpair, er
 	}
 	if err != nil {
 		Log(ctx).Warn("problem getting author", "err", err, "authorID", authorID)
+		if retry {
+			// Try again next time, and serve what we have meanwhile.
+			c.retryAuthors.Store(authorID, struct{}{})
+			if ok && ttl > 0 && !slices.Equal(cachedBytes, _missing) {
+				return ttlpair{bytes: cachedBytes, ttl: ttl}, nil
+			}
+		}
 		return ttlpair{}, err
 	}
 
@@ -708,10 +744,15 @@ func (c *Controller) refreshAuthor(ctx context.Context, authorID int64, cachedBy
 	Log(ctx).Info("fetching all works for author", "authorID", authorID)
 
 	n := 0
+	seen := 0
 	start := time.Now()
 	workIDSToDenormalize := []int64{}
 
+	status := &refreshStatus{}
+	ctx = context.WithValue(ctx, refreshStatusKey{}, status)
+
 	for bookID := range c.getter.GetAuthorBooks(ctx, authorID) {
+		seen++
 		if n > 1000 {
 			Log(ctx).Warn("found too many editions", "authorID", authorID)
 			break // Some authors (e.g. Wikipedia) have an obscene number of works. Give up.
@@ -719,6 +760,7 @@ func (c *Controller) refreshAuthor(ctx context.Context, authorID int64, cachedBy
 		bookBytes, _, err := c.GetBook(ctx, bookID)
 		if err != nil {
 			Log(ctx).Warn("problem getting book for author", "authorID", authorID, "bookID", bookID, "err", err)
+			status.failIfTransient(err)
 			continue
 		}
 		var w workResource
@@ -732,6 +774,8 @@ func (c *Controller) refreshAuthor(ctx context.Context, authorID int64, cachedBy
 		workID := w.ForeignID
 		if _, _, err := c.GetWork(ctx, workID); err == nil { // Ensure fetched before denormalizing.
 			workIDSToDenormalize = append(workIDSToDenormalize, workID)
+		} else {
+			status.failIfTransient(err)
 		}
 		n++
 	}
@@ -739,10 +783,21 @@ func (c *Controller) refreshAuthor(ctx context.Context, authorID int64, cachedBy
 	slices.Sort(workIDSToDenormalize)
 	workIDSToDenormalize = slices.Compact(workIDSToDenormalize)
 
+	incomplete := false
+	if c.retryIncomplete {
+		if err := status.error(); err != nil {
+			Log(ctx).Warn("author refresh incomplete", "authorID", authorID, "err", err)
+			incomplete = true
+		} else if seen == 0 {
+			Log(ctx).Warn("author refresh found no works", "authorID", authorID)
+			incomplete = true
+		}
+	}
+
 	if len(workIDSToDenormalize) > 0 {
 		c.denormC <- edge{kind: authorEdge, parentID: authorID, childIDs: newSet(workIDSToDenormalize...)}
 	}
-	c.denormC <- edge{kind: refreshDone, parentID: authorID}
+	c.denormC <- edge{kind: refreshDone, parentID: authorID, incomplete: incomplete}
 	Log(ctx).Info("fetched all works for author", "authorID", authorID, "count", len(workIDSToDenormalize), "duration", time.Since(start).String())
 }
 
@@ -807,10 +862,18 @@ func (c *Controller) Run(ctx context.Context) {
 				Log(ctx).Warn("problem ensuring edition", "err", err, "workID", edge.parentID, "bookIDs", edge.childIDs)
 			}
 		case refreshDone:
-			c.metrics.refreshWaitingAdd(-1)
 			if err := c.persister.Delete(ctx, edge.parentID); err != nil {
 				Log(ctx).Warn("problem un-persisting refresh", "err", err)
 			}
+			if edge.incomplete {
+				// Don't keep a partial list of works as the truth. Expiring
+				// covers a restart; the retry set covers later writes
+				// which would give the entry a fresh TTL.
+				c.metrics.incompleteRefreshInc()
+				c.retryAuthors.Store(edge.parentID, struct{}{})
+				_ = c.cache.Expire(ctx, AuthorKey(edge.parentID))
+			}
+			c.metrics.refreshWaitingAdd(-1)
 		}
 		cancel()
 		c.metrics.denormWaitingSet(denormBuf.len())
@@ -1098,6 +1161,66 @@ func (c *Controller) denormalizeWorks(ctx context.Context, authorID int64, workI
 	c.cache.Set(ctx, AuthorKey(authorID), out, fuzz(_authorTTL, 1.5))
 
 	return nil
+}
+
+// refreshStatusKey holds a *refreshStatus in the context of an author refresh.
+type refreshStatusKey struct{}
+
+// refreshStatus records why an author refresh could not load everything.
+type refreshStatus struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (s *refreshStatus) fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err == nil {
+		s.err = err
+	}
+}
+
+// failIfTransient records err only if it may pass on a later try. Errors like
+// a 404 are a real answer, and retrying them would never finish.
+func (s *refreshStatus) failIfTransient(err error) {
+	if transientErr(err) {
+		s.fail(err)
+	}
+}
+
+func (s *refreshStatus) error() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// refreshFailed lets a getter report, from inside GetAuthorBooks, that it
+// could not list all of an author's books. It does nothing outside an author
+// refresh.
+func refreshFailed(ctx context.Context, err error) {
+	if s, ok := ctx.Value(refreshStatusKey{}).(*refreshStatus); ok {
+		s.fail(err)
+	}
+}
+
+// transientErr reports whether err may pass on a later try: rate limits,
+// upstream 5XX errors, a request that was too big, and timeouts.
+func transientErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if _, ok := exceedsCapacity(err); ok {
+		return true
+	}
+	var status statusErr
+	if errors.As(err, &status) && (status == http.StatusTooManyRequests || status >= 500) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // editionsCallback can be used by a Getter to trigger async loading of
