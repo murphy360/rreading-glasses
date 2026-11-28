@@ -7,7 +7,7 @@ Fork of [blampe/rreading-glasses](https://github.com/blampe/rreading-glasses). P
 - **Tracking issue:** murphy360/tome#168
 - **Upstream rules:** no CONTRIBUTING file, no PR template, no CLA or DCO, no AI policy found. CODE_OF_CONDUCT.md only. CI (`ci` workflow) runs `make lint` and `make test`.
 - **Upstream activity (checked 2026-11-28):** last commit 2026-04-25. About 10 outside PRs open with no maintainer response (oldest 2026-09-02). No GitHub releases or tags. Expect no answer. Do not nudge.
-- **Test command (Docker, from the repo root):** start `docker run -d --rm --name rg-pg -e POSTGRES_USER=postgres -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=test postgres:17`, then `docker run --rm --network container:rg-pg -v $PWD:/src -w /src golang:1.26-alpine go test -count=1 -short -timeout 5m ./...`. Until the race fix below is merged, add `-skip 'TestIncrementalDenormalization|TestGRGetBookDataIntegrity'` (they hang). Then give files back to uid 1000.
+- **Test command (Docker, from the repo root):** start `docker run -d --rm --name rg-pg -e POSTGRES_USER=postgres -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=test postgres:17`, then `docker run --rm --network container:rg-pg -v $PWD:/src -w /src golang:1.26-alpine go test -count=1 -short -timeout 5m ./...`. Add `-skip 'TestGRGetBookDataIntegrity'` (it waits on a live Goodreads without secrets). TestIncrementalDenormalization no longer hangs since #10. Then give files back to uid 1000.
 - **Released means:** no releases upstream. A fix is released once upstream's Docker Hub image (`blampe/rreading-glasses:hardcover` for Hardcover changes, `:latest` for Goodreads) is built from a commit that contains the merge (its SLSA provenance names the revision).
 - **Rollback:** `blampe/rreading-glasses:hardcover` with the same token file and Postgres (drop the fork-only endpoints from clients first).
 
@@ -15,7 +15,7 @@ Fork of [blampe/rreading-glasses](https://github.com/blampe/rreading-glasses). P
 
 | Patch | Fork branch / PR | Upstream issue | Upstream PR | Offer branch | Status | Drop when |
 |---|---|---|---|---|---|---|
-| Denormalization pending count race (CI hang) | `fix/denorm-pending-race` (pending) | #612 | none | `offer/denorm-pending-race` | queued | released upstream |
+| Denormalization pending count race (CI hang) | `fix/denorm-pending-race` (#10) | #612 | none | `offer/denorm-pending-race` | queued | released upstream |
 | Narrators on editions (Hardcover) | `feat/narrators` (#3, #5, #6) | none | none | none | local | upstream has narrators on editions |
 | Narrator endpoints `/narrator/{id}`, `/narrator/search` | (#3, #6) | none | none | none | local | upstream has an equivalent |
 | Ambiguous narrator roles only on audio editions | `feat/reader-audio-only` (#9) | none | none | none | local | goes with narrators |
@@ -37,5 +37,6 @@ Never offered upstream (subjects start with `Fork:`).
 
 - 2026-11-28: forked; image workflow; free-tier limits (#4) and narrators (#3, #5, #6) merged; `:hardcover` deployed on dontpanic.
 - 2026-11-28: carried upstream #614 (#7, rebased to keep jlafuenti as author); audio-only rule for Reader, Reading and Narration (#9); both deployed. Race fix for #612 in progress.
+- 2026-11-28: race fix for #612 merged in the fork (#10): 4 hangs in 620 stress runs before, none in 3,600 after. Offer branch `offer/denorm-pending-race` (one commit on upstream main, authored by the owner), draft `~/Software/rreading-glasses-upstream-pr-denorm-race.md`, not posted.
 - 2026-11-28: thank-you comment for #614 drafted (`~/Software/rreading-glasses-upstream-comment-614.md`), waiting for a real cold-rebuild result and the owner's yes.
 - 2026-11-28: draft upstream issue for narrators written (`~/Software/rreading-glasses-upstream-issue-narrators.md`), not posted.
