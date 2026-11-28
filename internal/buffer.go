@@ -85,6 +85,9 @@ func (s *slicebuffer[T]) len() int {
 
 // edgebuf collects and merges denormalization steps while still maintaining
 // serializability.
+//
+// Children stay counted by len until the consumer calls done, so the count
+// includes the edge currently being processed.
 type edgebuf struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
@@ -180,12 +183,20 @@ func (b *edgebuf) pop() edge {
 		panic("unrecognized edge kind")
 	}
 
-	b.size.Add(-int32(len(edge.childIDs)))
-
 	return *edge
 }
 
-// len returns the number of children currently waiting in the buffer.
+// done marks a popped edge as processed. Its children are no longer counted
+// by len.
+func (b *edgebuf) done(e edge) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.size.Add(-int32(len(e.childIDs)))
+}
+
+// len returns the number of children waiting in the buffer or still being
+// processed.
 func (b *edgebuf) len() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

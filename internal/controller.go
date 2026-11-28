@@ -813,6 +813,7 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 		}
 		cancel()
+		denormBuf.done(edge)
 		c.metrics.denormWaitingSet(denormBuf.len())
 	}
 }
