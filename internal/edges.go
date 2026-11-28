@@ -14,4 +14,8 @@ type edge struct {
 	kind     edgeKind
 	parentID int64
 	childIDs set[int64]
+
+	// incomplete marks a refreshDone edge whose refresh could not load all
+	// of the author's works.
+	incomplete bool
 }

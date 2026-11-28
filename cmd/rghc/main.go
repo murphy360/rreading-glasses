@@ -36,6 +36,12 @@ type server struct {
 
 	HardcoverAuth     string `required:"" env:"HARDCOVER_AUTH" xor:"hardcover-auth" help:"Hardcover Authorization header, e.g. 'Bearer ...'"`
 	HardcoverAuthFile []byte `required:"" type:"filecontent" xor:"hardcover-auth" env:"HARDCOVER_AUTH_FILE" help:"File containing the Hardcover Authorization header, e.g. 'Bearer ...'"`
+
+	// The defaults fit Hardcover's free tier: 60 requests a minute, 10
+	// top-level fields a request, 5,000 requests a day.
+	HardcoverBatchSize   int `default:"8" env:"RG_HC_BATCH_SIZE" help:"Most queries sent to Hardcover in one request. Keep it under your tier's burst capacity."`
+	HardcoverMinuteLimit int `default:"60" env:"RG_HC_MINUTE_LIMIT" help:"Most requests sent to Hardcover a minute (0 for no limit)."`
+	HardcoverDailyLimit  int `default:"5000" env:"RG_HC_DAILY_LIMIT" help:"Most requests sent to Hardcover a day (0 for no limit). Requests slow down near it."`
 }
 
 func (s *server) Run() error {
@@ -66,9 +72,16 @@ func (s *server) Run() error {
 		},
 	}
 
-	hcClient := &http.Client{Transport: hcTransport}
+	// Retry 429s and 5XXs, and stay inside the tier's request limits.
+	budget := internal.NewRequestBudget(s.HardcoverMinuteLimit, s.HardcoverDailyLimit, reg)
+	hcClient := &http.Client{Transport: internal.NewRetryTransport(hcTransport, budget, reg)}
 
-	gql, err := internal.NewBatchedGraphQLClient("https://api.hardcover.app/v1/graphql", hcClient, time.Second, 25 /* Not sure about this */, reg)
+	gql, err := internal.NewBatchedGraphQLClient(
+		"https://api.hardcover.app/v1/graphql", hcClient, time.Second, s.HardcoverBatchSize, reg,
+		internal.WithTimeout(2*time.Minute), // Room for retries.
+		internal.WithStrictErrors(),
+		internal.WithCapacitySplit(),
+	)
 	if err != nil {
 		return err
 	}
@@ -83,7 +96,7 @@ func (s *server) Run() error {
 		return err
 	}
 
-	ctrl, err := internal.NewController(cache, getter, persister, reg)
+	ctrl, err := internal.NewController(cache, getter, persister, reg, internal.WithIncompleteAuthorRetry())
 	if err != nil {
 		return err
 	}

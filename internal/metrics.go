@@ -186,6 +186,66 @@ func newGQLMetrics(reg *prometheus.Registry) *gqlMetrics {
 	return &gqlMetrics{totals: totals, gauge: gauge}
 }
 
+// hcMetrics tracks requests sent to Hardcover and the request budget.
+type hcMetrics struct {
+	requests      *prometheus.CounterVec // requests counts upstream responses by status.
+	retries       prometheus.Counter     // retries counts retried requests.
+	budget        *prometheus.CounterVec // budget counts waits and refusals by limit.
+	dailyRequests prometheus.Gauge       // dailyRequests is how many requests were sent in the last 24 hours.
+	dailyLimit    prometheus.Gauge       // dailyLimit is the configured daily request limit.
+}
+
+func newHCMetrics(reg *prometheus.Registry) *hcMetrics {
+	m := &hcMetrics{
+		requests: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "requests_total",
+				Help:      "Upstream responses by status.",
+			},
+			[]string{"status"},
+		),
+		retries: prometheus.NewCounter(
+			prometheus.CounterOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "retries_total",
+				Help:      "Upstream requests retried after a 429 or 5XX response.",
+			},
+		),
+		budget: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "budget_total",
+				Help:      "Requests delayed or refused by the request budget, by limit.",
+			},
+			[]string{"type"},
+		),
+		dailyRequests: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "daily_requests",
+				Help:      "Upstream requests sent in the last 24 hours.",
+			},
+		),
+		dailyLimit: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "daily_limit",
+				Help:      "Configured daily upstream request limit (0 means none).",
+			},
+		),
+	}
+	if reg != nil {
+		reg.MustRegister(m.requests, m.retries, m.budget, m.dailyRequests, m.dailyLimit)
+	}
+	return m
+}
+
 func newCloudflareMetrics(reg *prometheus.Registry) *cloudflareMetrics {
 	totals := prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -320,6 +380,10 @@ func (cm *controllerMetrics) refreshWaitingGet() float64 {
 	return m.GetGauge().GetValue()
 }
 
+func (cm *controllerMetrics) incompleteRefreshInc() {
+	cm.totals.WithLabelValues("author_refresh_incomplete").Inc()
+}
+
 func (cm *controllerMetrics) etagMatchesInc() {
 	cm.totals.WithLabelValues("etag_matches").Inc()
 }
@@ -403,6 +467,10 @@ func (gm *gqlMetrics) batchesSentGet() int64 {
 		return 0
 	}
 	return int64(m.GetCounter().GetValue())
+}
+
+func (gm *gqlMetrics) batchesSplitInc() {
+	gm.totals.WithLabelValues("batches_split").Inc()
 }
 
 func (gm *gqlMetrics) queriesSentAdd(delta int64) {

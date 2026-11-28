@@ -336,6 +336,7 @@ func (g *HCGetter) GetAuthorBooks(ctx context.Context, authorID int64) iter.Seq[
 			editions, err := hardcover.GetAuthorEditions(ctx, g.gql, authorID, limit, offset)
 			if err != nil {
 				Log(ctx).Warn("problem getting author editions", "err", err, "authorID", authorID)
+				refreshFailed(ctx, err)
 				return
 			}
 
