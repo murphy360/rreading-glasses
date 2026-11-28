@@ -95,9 +95,17 @@ What differs:
 - **Editions list their narrators.** Each edition's `Contributors` keeps the
   primary author first, as before (`{"ForeignId": ..., "Role": "Author"}`).
   After it come the narrators: `{"ForeignId": <Hardcover author id>, "Role":
-  "Narrator", "Name": "..."}`, from contributions "narrator", "reading" and
-  "author/narrator" (any case), once each. An author who narrates is listed
+  "Narrator", "Name": "..."}`, once each. An author who narrates is listed
   twice: as Author and as Narrator.
+- **Which credits count.** "Narrator" and "Author/Narrator" always count.
+  "Reader", "Reading" and "Narration" count only on audio editions, because
+  Hardcover also uses "Reader" on print books. An edition is audio when its
+  `reading_format_id` is 2 (Listened) or 3 (Both), or its `edition_format`
+  looks like audio ("audio", "audible", "mp3", "cassette", "listen", or "CD"
+  as a whole word but not "CD-ROM"). Both checks are needed: audio CDs are
+  sometimes marked Read. Any case matches. The roles live in one table
+  (`_narratorRoleTable` in `internal/narrators.go`) that feeds both the Go
+  check and the spellings sent to Hardcover.
 - **Two new endpoints**, below. They return 501 on the Goodreads build.
 - The edition query asks Hardcover for each edition's contributions (id and
   name only). The request count does not change.
@@ -114,7 +122,10 @@ The server itself (`saveEditions`) also reads only the first contributor.
 they narrated, newest first. Pre-orders (future dates) are included; undated
 editions come last. Cached like authors (about 7 days); `DELETE` refreshes it.
 404 if the id narrated nothing. Up to 1,000 editions, 100 per Hardcover
-request.
+request. Hardcover returns every edition with any narrator role; editions
+whose only credit is an audio-only role on a print book are dropped in Go.
+The query stays as light as before: a server-side filter on book credits made
+Hardcover time out.
 
 ```json
 {
@@ -137,7 +148,8 @@ appear more than once (several audio editions); dedupe by `ForeignWorkId`.
 
 `GET /narrator/search?q=Ray%20Porter`: candidates for a narrator's name, as
 found by Hardcover's author search (10 hits), with the number of editions
-each narrated (capped at 1,000). Candidates who narrated nothing are left
+each narrated (capped at 1,000). The count is a ranking hint: it includes
+"Reader" credits on print books. Candidates who narrated nothing are left
 out; the most narrated come first. Two Hardcover requests; cached 24 hours.
 
 ```json

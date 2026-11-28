@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Khan/genqlient/graphql"
+	"github.com/blampe/rreading-glasses/hardcover"
 	"github.com/graphql-go/graphql/language/ast"
 	"github.com/graphql-go/graphql/language/parser"
 	"github.com/graphql-go/graphql/language/source"
@@ -28,19 +29,23 @@ import (
 const _hcRayPorter = `{"id": 1001, "name": "Ray Porter", "slug": "ray-porter"}`
 
 func hcNarratedEdition(id, bookID int64, title, date, role, authorName string, authorID int64) string {
+	return hcNarratedEditionFormat(id, bookID, title, date, role, authorName, authorID, "Audible Audio", 2)
+}
+
+func hcNarratedEditionFormat(id, bookID int64, title, date, role, authorName string, authorID int64, format string, readingFormat int64) string {
 	release := "null"
 	if date != "" {
 		release = `"` + date + `"`
 	}
 	return fmt.Sprintf(`{
 	  "id": %d, "title": %q, "subtitle": null, "asin": "B0TEST%04d", "isbn_13": null,
-	  "edition_format": "Audible Audio", "audio_seconds": 58000, "release_date": %s,
+	  "edition_format": %q, "reading_format_id": %d, "audio_seconds": 58000, "release_date": %s,
 	  "language": {"code3": "eng"}, "book_id": %d,
 	  "narrator": [{"contribution": %q, "author": %s}],
 	  "book": {"id": %d, "title": %q, "contributions": [
 	    {"contribution": null, "author": {"id": %d, "name": %q}}
 	  ]}
-	}`, id, title, id%10000, release, bookID, role, _hcRayPorter, bookID, title, authorID, authorName)
+	}`, id, title, id%10000, format, readingFormat, release, bookID, role, _hcRayPorter, bookID, title, authorID, authorName)
 }
 
 const _hcEdition = `{
@@ -212,6 +217,88 @@ func TestIsNarratorRole(t *testing.T) {
 	}
 }
 
+func TestNarratorRoleSpellings(t *testing.T) {
+	t.Parallel()
+	// Every spelling the query sent before the role table still goes out.
+	for _, role := range []string{
+		"Narrator", "narrator", "NARRATOR",
+		"Reading", "reading",
+		"Narration", "narration",
+		"Reader", "reader",
+		"Author/Narrator", "Author/narrator", "author/narrator",
+	} {
+		assert.Contains(t, _narratorRoles, role)
+	}
+	for _, role := range _narratorRoles {
+		assert.True(t, isNarratorRole(role), role)
+	}
+}
+
+func TestIsAudioEdition(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		readingFormat int64
+		format        string
+		want          bool
+	}{
+		{2, "", true},          // Listened.
+		{3, "Paperback", true}, // Both.
+		{1, "Audio CD", true},  // Marked Read, but a CD.
+		{1, "MP3 CD", true},
+		{1, "Audio Cassette", true},
+		{4, "eAudiobook", true},
+		{0, "Audible Audio", true},
+		{1, "Audiobook", true},
+		{1, "cd", true},
+		{1, "Hardcover", false},
+		{4, "Kindle Edition", false},
+		{1, "", false},
+		{1, "McDonald Press", false}, // "cd" inside a word.
+		{1, "Cdrom", false},
+		{1, "CD-ROM", false}, // Data, not audio.
+		{1, "Abcd Paperback", false},
+		{0, "Mass Market Paperback", false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, isAudioEdition(tt.readingFormat, tt.format), "%d %q", tt.readingFormat, tt.format)
+	}
+}
+
+func TestHardcoverNarratorsAudioRule(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		role          string
+		readingFormat int64
+		format        string
+		want          bool
+	}{
+		{"reader on audio CD marked read", "Reader", 1, "Audio CD", true},
+		{"reader on hardcover", "Reader", 1, "Hardcover", false},
+		{"reader on listened edition", "reader", 2, "", true},
+		{"reading on paperback", "Reading", 1, "Paperback", false},
+		{"narration on audiobook", "Narration", 0, "Audiobook", true},
+		{"narrator on print", "Narrator", 1, "Hardcover", true},
+		{"author/narrator on print", "author/narrator", 1, "Paperback", true},
+		{"reader with cd inside a word", "Reader", 1, "McDonald Hardcover", false},
+		{"translator on audio", "Translator", 2, "Audible Audio", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var c hardcover.EditionInfoContributions
+			c.Contribution = tt.role
+			c.Author.Id = 1001
+			c.Author.Name = "Ray Porter"
+			got := hardcoverNarrators([]hardcover.EditionInfoContributions{c}, tt.readingFormat, tt.format)
+			if tt.want {
+				assert.Equal(t, []contributorResource{{ForeignID: 1001, Role: "Narrator", Name: "Ray Porter"}}, got)
+			} else {
+				assert.Empty(t, got)
+			}
+		})
+	}
+}
+
 func TestGetNarrator(t *testing.T) {
 	t.Parallel()
 	_, srv := newFakeHardcover(t)
@@ -262,6 +349,42 @@ func TestGetNarratorPages(t *testing.T) {
 	assert.Len(t, n.Books, _narratorPageSize+2)
 	assert.Equal(t, int64(2), f.requests.Load(), "a full page, then a short last page")
 	assert.Equal(t, int64(1000), n.Books[0].ForeignID)
+}
+
+func TestNarratorEndpointAudioRule(t *testing.T) {
+	// "Reader" on a print book is not a narration. It is dropped; "Reader"
+	// on an audio CD marked Read and "Narrator" on print are kept.
+	t.Parallel()
+	f, srv := newFakeHardcover(t)
+	f.narrated = []string{
+		hcNarratedEditionFormat(601, 9601, "Look For Me", "2024-03-01", "Reader", "Someone", 2002, "Hardcover", 1),
+		hcNarratedEditionFormat(602, 9602, "On CD", "2023-03-01", "Reader", "Someone", 2002, "Audio CD", 1),
+		hcNarratedEditionFormat(603, 9603, "In Print", "2022-03-01", "Narrator", "Someone", 2002, "Paperback", 1),
+		hcNarratedEditionFormat(604, 9604, "Also Print", "2021-03-01", "Reading", "Someone", 2002, "McDonald Paperback", 1),
+	}
+	g := newNarratorGetter(t, srv)
+
+	ctrl, err := NewController(newMemoryCache(), g, nil, nil)
+	require.NoError(t, err)
+	mux := NewMux(NewHandler(ctrl), prometheus.NewRegistry())
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/narrator/1001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var n NarratorResource
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &n))
+	ids := []int64{}
+	for _, b := range n.Books {
+		ids = append(ids, b.ForeignID)
+	}
+	assert.Equal(t, []int64{602, 603}, ids)
+	assert.Equal(t, "Reader", n.Books[0].Role)
+
+	// Only print "Reader" credits: not a narrator.
+	f.narrated = f.narrated[:1]
+	_, err = g.GetNarrator(t.Context(), 1001)
+	assert.ErrorIs(t, err, errNotFound)
 }
 
 func TestSearchNarrators(t *testing.T) {

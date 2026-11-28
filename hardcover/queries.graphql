@@ -5,6 +5,7 @@ fragment EditionInfo on editions {
   asin
   isbn_13
   edition_format
+  reading_format_id
   pages
   audio_seconds
   language {
@@ -242,15 +243,17 @@ query GetNarratorEditions(
     asin
     isbn_13
     edition_format
+    reading_format_id
     audio_seconds
     release_date
     language {
       code3
     }
     book_id
+    # All of this author's narrator credits on the edition (usually one), so
+    # Go can pick one that counts. See countsAsNarrator.
     narrator: contributions(
       where: { author_id: { _eq: $id }, contribution: { _in: $roles } }
-      limit: 1
     ) {
       contribution
       author {
@@ -279,6 +282,8 @@ query SearchNarrators($query: String!) {
 
 # GetNarratorCandidates loads search hits with the editions they narrated, so
 # they can be counted. Only ids are fetched to keep the payload small.
+# The count includes ambiguous roles ("Reader") on print editions. That is
+# fine: it only ranks candidates. GET /narrator/{id} applies the audio rule.
 query GetNarratorCandidates($ids: [Int!]!, $roles: [String!]!, $limit: Int!) {
   authors(where: { id: { _in: $ids } }) {
     id
