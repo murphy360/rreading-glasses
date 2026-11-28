@@ -2936,7 +2936,7 @@ func GetNarratorCandidates(
 // The query executed by GetNarratorEditions.
 const GetNarratorEditions_Operation = `
 query GetNarratorEditions ($id: Int!, $roles: [String!]!, $limit: Int!, $offset: Int!) {
-	editions(where: {book:{book_status_id:{_eq:"1"}},_or:[{contributions:{author_id:{_eq:$id},contribution:{_in:$roles}}},{reading_format_id:{_in:[2,3]},book:{contributions:{author_id:{_eq:$id},contribution:{_in:$roles}}},_not:{contributions:{contribution:{_in:$roles}}}}]}, order_by: [{release_date:desc_nulls_last},{id:desc}], limit: $limit, offset: $offset) {
+	editions(where: {book:{book_status_id:{_eq:"1"}},contributions:{author_id:{_eq:$id},contribution:{_in:$roles}}}, order_by: [{release_date:desc_nulls_last},{id:desc}], limit: $limit, offset: $offset) {
 		id
 		title
 		subtitle
