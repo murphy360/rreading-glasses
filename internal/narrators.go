@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/blampe/rreading-glasses/hardcover"
 )
@@ -39,34 +40,115 @@ const (
 	_narratorCountLimit = 1000
 )
 
-// _narratorRoles are the Hardcover contribution strings that mean "narrated
-// this". Hardcover filters are case-sensitive, so the usual spellings are
-// listed; isNarratorRole matches any case.
-var _narratorRoles = []string{
-	"Narrator", "narrator", "NARRATOR",
-	"Reading", "reading",
-	"Narration", "narration",
-	"Reader", "reader",
-	"Author/Narrator", "Author/narrator", "author/narrator",
+// narratorRole is a Hardcover contribution string that can mean "narrated
+// this".
+type narratorRole struct {
+	name string
+	// audioOnly roles are ambiguous: "Reader" is also used on print books.
+	// They count only on audio editions (see isAudioEdition).
+	audioOnly bool
 }
 
-// isNarratorRole reports whether a contribution string names a narrator.
-func isNarratorRole(contribution string) bool {
-	switch strings.ToLower(strings.TrimSpace(contribution)) {
-	case "narrator", "reading", "narration", "reader", "author/narrator":
-		return true
-	default:
-		return false
+// _narratorRoleTable is the single source of truth for narrator roles. Both
+// the Go matcher and the Hardcover query variables come from it.
+var _narratorRoleTable = []narratorRole{
+	{name: "Narrator"},
+	{name: "Author/Narrator"},
+	{name: "Reading", audioOnly: true},
+	{name: "Narration", audioOnly: true},
+	{name: "Reader", audioOnly: true},
+}
+
+// _narratorRoles are the spellings sent to Hardcover. Its filters are
+// case-sensitive, so each role is sent as written, lower case, upper case
+// and with only the first letter capitalised ("Author/narrator").
+var _narratorRoles = narratorRoleSpellings(_narratorRoleTable)
+
+func narratorRoleSpellings(table []narratorRole) []string {
+	spellings := []string{}
+	for _, r := range table {
+		lower := strings.ToLower(r.name)
+		for _, s := range []string{r.name, lower, strings.ToUpper(r.name), strings.ToUpper(lower[:1]) + lower[1:]} {
+			if !slices.Contains(spellings, s) {
+				spellings = append(spellings, s)
+			}
+		}
 	}
+	return spellings
+}
+
+// lookupNarratorRole finds a contribution string in the role table, in any
+// case.
+func lookupNarratorRole(contribution string) (narratorRole, bool) {
+	contribution = strings.TrimSpace(contribution)
+	for _, r := range _narratorRoleTable {
+		if strings.EqualFold(r.name, contribution) {
+			return r, true
+		}
+	}
+	return narratorRole{}, false
+}
+
+// isNarratorRole reports whether a contribution string can name a narrator,
+// whatever the edition.
+func isNarratorRole(contribution string) bool {
+	_, ok := lookupNarratorRole(contribution)
+	return ok
+}
+
+// countsAsNarrator reports whether a contribution names a narrator on an
+// edition: always for "Narrator", only on audio editions for "Reader" and
+// the like.
+func countsAsNarrator(contribution string, audio bool) bool {
+	r, ok := lookupNarratorRole(contribution)
+	return ok && (audio || !r.audioOnly)
+}
+
+// Hardcover reading formats.
+const (
+	_readingFormatListened = 2
+	_readingFormatBoth     = 3
+)
+
+// _audioFormatWords mark an audio edition anywhere in edition_format
+// ("eAudiobook", "Audible Audio", "Listened").
+var _audioFormatWords = []string{"audio", "audible", "mp3", "cassette", "listen"}
+
+// isAudioEdition reports whether an edition is audio. reading_format_id is
+// sometimes wrong (audio CDs marked Read), so the free-text edition_format
+// counts too.
+func isAudioEdition(readingFormatID int64, editionFormat string) bool {
+	if readingFormatID == _readingFormatListened || readingFormatID == _readingFormatBoth {
+		return true
+	}
+	format := strings.ToLower(editionFormat)
+	for _, w := range _audioFormatWords {
+		if strings.Contains(format, w) {
+			return true
+		}
+	}
+	// "CD" only as a whole word, so "Cdrom" or "Card" do not count. A CD-ROM
+	// is data, not audio.
+	words := strings.FieldsFunc(format, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for i, w := range words {
+		if w == "cd" && (i+1 == len(words) || words[i+1] != "rom") {
+			return true
+		}
+	}
+	return false
 }
 
 // hardcoverNarrators returns an edition's narrators as contributors with
-// role "Narrator", in Hardcover's order, without duplicates.
-func hardcoverNarrators(contributions []hardcover.EditionInfoContributions) []contributorResource {
+// role "Narrator", in Hardcover's order, without duplicates. Ambiguous roles
+// count only when the edition is audio.
+func hardcoverNarrators(contributions []hardcover.EditionInfoContributions, readingFormatID int64, editionFormat string) []contributorResource {
+	audio := isAudioEdition(readingFormatID, editionFormat)
 	narrators := []contributorResource{}
 	seen := map[int64]bool{}
 	for _, c := range contributions {
-		if !isNarratorRole(c.Contribution) || c.Author.Id == 0 || seen[c.Author.Id] {
+		if !countsAsNarrator(c.Contribution, audio) || c.Author.Id == 0 || seen[c.Author.Id] {
 			continue
 		}
 		seen[c.Author.Id] = true
@@ -153,16 +235,25 @@ func (g *HCGetter) GetNarrator(ctx context.Context, narratorID int64) (*Narrator
 			}
 			seen[e.Id] = true
 
-			role := "Narrator"
+			// Hardcover matched any narrator role. Keep the edition only if
+			// one of this author's credits counts here: "Reader" on a print
+			// book does not. Filtering in Go keeps the query light.
+			audio := isAudioEdition(e.Reading_format_id, e.Edition_format)
+			role := ""
 			for _, n := range e.Narrator {
-				if n.Author.Id != narratorID {
+				if n.Author.Id != narratorID || !countsAsNarrator(n.Contribution, audio) {
 					continue
 				}
-				role = n.Contribution
+				if role == "" {
+					role = n.Contribution
+				}
 				if rsc.Name == "" {
 					rsc.Name = n.Author.Name
 					rsc.URL = "https://hardcover.app/authors/" + n.Author.Slug
 				}
+			}
+			if role == "" {
+				continue
 			}
 
 			title, fullTitle := splitSubtitle(e.Title, e.Subtitle)
@@ -228,6 +319,9 @@ func (g *HCGetter) SearchNarrators(ctx context.Context, query string) ([]Narrato
 		return results, nil
 	}
 
+	// The count is a ranking hint, so it is not filtered by the audio rule:
+	// that needs each edition's format, and a heavier query timed out on
+	// Hardcover before. It can include "Reader" credits on print books.
 	candidates, err := hardcover.GetNarratorCandidates(ctx, g.gql, search.Search.Ids, _narratorRoles, _narratorCountLimit)
 	if err != nil {
 		return nil, fmt.Errorf("getting narrator candidates: %w", err)
