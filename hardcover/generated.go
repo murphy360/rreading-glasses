@@ -588,6 +588,35 @@ type DefaultEditionsFallbackEditions struct {
 // GetId returns DefaultEditionsFallbackEditions.Id, and is useful for accessing the field via an interface.
 func (v *DefaultEditionsFallbackEditions) GetId() int64 { return v.Id }
 
+// EditionContribution is a light contribution (no bio) used for an edition's
+// narrators and other credits.
+type EditionContribution struct {
+	Contribution string `json:"contribution"`
+	// An object relationship
+	Author EditionContributionAuthorAuthors `json:"author"`
+}
+
+// GetContribution returns EditionContribution.Contribution, and is useful for accessing the field via an interface.
+func (v *EditionContribution) GetContribution() string { return v.Contribution }
+
+// GetAuthor returns EditionContribution.Author, and is useful for accessing the field via an interface.
+func (v *EditionContribution) GetAuthor() EditionContributionAuthorAuthors { return v.Author }
+
+// EditionContributionAuthorAuthors includes the requested fields of the GraphQL type authors.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "authors"
+type EditionContributionAuthorAuthors struct {
+	Id   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// GetId returns EditionContributionAuthorAuthors.Id, and is useful for accessing the field via an interface.
+func (v *EditionContributionAuthorAuthors) GetId() int64 { return v.Id }
+
+// GetName returns EditionContributionAuthorAuthors.Name, and is useful for accessing the field via an interface.
+func (v *EditionContributionAuthorAuthors) GetName() string { return v.Name }
+
 // EditionInfo includes the GraphQL fields of editions requested by the fragment EditionInfo.
 // The GraphQL type's documentation follows.
 //
@@ -612,6 +641,8 @@ type EditionInfo struct {
 	Users_read_count     int64                          `json:"users_read_count"`
 	Book_id              int64                          `json:"book_id"`
 	Score                int64                          `json:"score"`
+	// An array relationship
+	Contributions []EditionInfoContributions `json:"contributions"`
 }
 
 // GetId returns EditionInfo.Id, and is useful for accessing the field via an interface.
@@ -664,6 +695,74 @@ func (v *EditionInfo) GetBook_id() int64 { return v.Book_id }
 
 // GetScore returns EditionInfo.Score, and is useful for accessing the field via an interface.
 func (v *EditionInfo) GetScore() int64 { return v.Score }
+
+// GetContributions returns EditionInfo.Contributions, and is useful for accessing the field via an interface.
+func (v *EditionInfo) GetContributions() []EditionInfoContributions { return v.Contributions }
+
+// EditionInfoContributions includes the requested fields of the GraphQL type contributions.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "contributions"
+type EditionInfoContributions struct {
+	EditionContribution `json:"-"`
+}
+
+// GetContribution returns EditionInfoContributions.Contribution, and is useful for accessing the field via an interface.
+func (v *EditionInfoContributions) GetContribution() string {
+	return v.EditionContribution.Contribution
+}
+
+// GetAuthor returns EditionInfoContributions.Author, and is useful for accessing the field via an interface.
+func (v *EditionInfoContributions) GetAuthor() EditionContributionAuthorAuthors {
+	return v.EditionContribution.Author
+}
+
+func (v *EditionInfoContributions) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*EditionInfoContributions
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.EditionInfoContributions = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	err = json.Unmarshal(
+		b, &v.EditionContribution)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type __premarshalEditionInfoContributions struct {
+	Contribution string `json:"contribution"`
+
+	Author EditionContributionAuthorAuthors `json:"author"`
+}
+
+func (v *EditionInfoContributions) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *EditionInfoContributions) __premarshalJSON() (*__premarshalEditionInfoContributions, error) {
+	var retval __premarshalEditionInfoContributions
+
+	retval.Contribution = v.EditionContribution.Contribution
+	retval.Author = v.EditionContribution.Author
+	return &retval, nil
+}
 
 // EditionInfoLanguageLanguages includes the requested fields of the GraphQL type languages.
 // The GraphQL type's documentation follows.
@@ -1094,6 +1193,11 @@ func (v *GetEditionEditions_by_pkEditions) GetBook_id() int64 { return v.Edition
 // GetScore returns GetEditionEditions_by_pkEditions.Score, and is useful for accessing the field via an interface.
 func (v *GetEditionEditions_by_pkEditions) GetScore() int64 { return v.EditionInfo.Score }
 
+// GetContributions returns GetEditionEditions_by_pkEditions.Contributions, and is useful for accessing the field via an interface.
+func (v *GetEditionEditions_by_pkEditions) GetContributions() []EditionInfoContributions {
+	return v.EditionInfo.Contributions
+}
+
 func (v *GetEditionEditions_by_pkEditions) UnmarshalJSON(b []byte) error {
 
 	if string(b) == "null" {
@@ -1155,6 +1259,8 @@ type __premarshalGetEditionEditions_by_pkEditions struct {
 	Book_id int64 `json:"book_id"`
 
 	Score int64 `json:"score"`
+
+	Contributions []EditionInfoContributions `json:"contributions"`
 }
 
 func (v *GetEditionEditions_by_pkEditions) MarshalJSON() ([]byte, error) {
@@ -1186,6 +1292,7 @@ func (v *GetEditionEditions_by_pkEditions) __premarshalJSON() (*__premarshalGetE
 	retval.Users_read_count = v.EditionInfo.Users_read_count
 	retval.Book_id = v.EditionInfo.Book_id
 	retval.Score = v.EditionInfo.Score
+	retval.Contributions = v.EditionInfo.Contributions
 	return &retval, nil
 }
 
@@ -1388,6 +1495,266 @@ type GetEditionResponse struct {
 func (v *GetEditionResponse) GetEditions_by_pk() GetEditionEditions_by_pkEditions {
 	return v.Editions_by_pk
 }
+
+// GetNarratorCandidatesAuthors includes the requested fields of the GraphQL type authors.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "authors"
+type GetNarratorCandidatesAuthors struct {
+	Id   int64  `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+	// An array relationship
+	Contributions []GetNarratorCandidatesAuthorsContributions `json:"contributions"`
+}
+
+// GetId returns GetNarratorCandidatesAuthors.Id, and is useful for accessing the field via an interface.
+func (v *GetNarratorCandidatesAuthors) GetId() int64 { return v.Id }
+
+// GetName returns GetNarratorCandidatesAuthors.Name, and is useful for accessing the field via an interface.
+func (v *GetNarratorCandidatesAuthors) GetName() string { return v.Name }
+
+// GetSlug returns GetNarratorCandidatesAuthors.Slug, and is useful for accessing the field via an interface.
+func (v *GetNarratorCandidatesAuthors) GetSlug() string { return v.Slug }
+
+// GetContributions returns GetNarratorCandidatesAuthors.Contributions, and is useful for accessing the field via an interface.
+func (v *GetNarratorCandidatesAuthors) GetContributions() []GetNarratorCandidatesAuthorsContributions {
+	return v.Contributions
+}
+
+// GetNarratorCandidatesAuthorsContributions includes the requested fields of the GraphQL type contributions.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "contributions"
+type GetNarratorCandidatesAuthorsContributions struct {
+	Contributable_id int64 `json:"contributable_id"`
+}
+
+// GetContributable_id returns GetNarratorCandidatesAuthorsContributions.Contributable_id, and is useful for accessing the field via an interface.
+func (v *GetNarratorCandidatesAuthorsContributions) GetContributable_id() int64 {
+	return v.Contributable_id
+}
+
+// GetNarratorCandidatesResponse is returned by GetNarratorCandidates on success.
+type GetNarratorCandidatesResponse struct {
+	// fetch data from the table: "authors"
+	Authors []GetNarratorCandidatesAuthors `json:"authors"`
+}
+
+// GetAuthors returns GetNarratorCandidatesResponse.Authors, and is useful for accessing the field via an interface.
+func (v *GetNarratorCandidatesResponse) GetAuthors() []GetNarratorCandidatesAuthors { return v.Authors }
+
+// GetNarratorEditionsEditions includes the requested fields of the GraphQL type editions.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "editions"
+type GetNarratorEditionsEditions struct {
+	Id             int64  `json:"id"`
+	Title          string `json:"title"`
+	Subtitle       string `json:"subtitle"`
+	Asin           string `json:"asin"`
+	Isbn_13        string `json:"isbn_13"`
+	Edition_format string `json:"edition_format"`
+	Audio_seconds  int64  `json:"audio_seconds"`
+	Release_date   string `json:"release_date"`
+	// An object relationship
+	Language GetNarratorEditionsEditionsLanguageLanguages `json:"language"`
+	Book_id  int64                                        `json:"book_id"`
+	// An array relationship
+	Narrator []GetNarratorEditionsEditionsNarratorContributions `json:"narrator"`
+	// An object relationship
+	Book GetNarratorEditionsEditionsBookBooks `json:"book"`
+}
+
+// GetId returns GetNarratorEditionsEditions.Id, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetId() int64 { return v.Id }
+
+// GetTitle returns GetNarratorEditionsEditions.Title, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetTitle() string { return v.Title }
+
+// GetSubtitle returns GetNarratorEditionsEditions.Subtitle, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetSubtitle() string { return v.Subtitle }
+
+// GetAsin returns GetNarratorEditionsEditions.Asin, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetAsin() string { return v.Asin }
+
+// GetIsbn_13 returns GetNarratorEditionsEditions.Isbn_13, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetIsbn_13() string { return v.Isbn_13 }
+
+// GetEdition_format returns GetNarratorEditionsEditions.Edition_format, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetEdition_format() string { return v.Edition_format }
+
+// GetAudio_seconds returns GetNarratorEditionsEditions.Audio_seconds, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetAudio_seconds() int64 { return v.Audio_seconds }
+
+// GetRelease_date returns GetNarratorEditionsEditions.Release_date, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetRelease_date() string { return v.Release_date }
+
+// GetLanguage returns GetNarratorEditionsEditions.Language, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetLanguage() GetNarratorEditionsEditionsLanguageLanguages {
+	return v.Language
+}
+
+// GetBook_id returns GetNarratorEditionsEditions.Book_id, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetBook_id() int64 { return v.Book_id }
+
+// GetNarrator returns GetNarratorEditionsEditions.Narrator, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetNarrator() []GetNarratorEditionsEditionsNarratorContributions {
+	return v.Narrator
+}
+
+// GetBook returns GetNarratorEditionsEditions.Book, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetBook() GetNarratorEditionsEditionsBookBooks { return v.Book }
+
+// GetNarratorEditionsEditionsBookBooks includes the requested fields of the GraphQL type books.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "books"
+type GetNarratorEditionsEditionsBookBooks struct {
+	Id    int64  `json:"id"`
+	Title string `json:"title"`
+	// An array relationship
+	Contributions []GetNarratorEditionsEditionsBookBooksContributions `json:"contributions"`
+}
+
+// GetId returns GetNarratorEditionsEditionsBookBooks.Id, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsBookBooks) GetId() int64 { return v.Id }
+
+// GetTitle returns GetNarratorEditionsEditionsBookBooks.Title, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsBookBooks) GetTitle() string { return v.Title }
+
+// GetContributions returns GetNarratorEditionsEditionsBookBooks.Contributions, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsBookBooks) GetContributions() []GetNarratorEditionsEditionsBookBooksContributions {
+	return v.Contributions
+}
+
+// GetNarratorEditionsEditionsBookBooksContributions includes the requested fields of the GraphQL type contributions.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "contributions"
+type GetNarratorEditionsEditionsBookBooksContributions struct {
+	EditionContribution `json:"-"`
+}
+
+// GetContribution returns GetNarratorEditionsEditionsBookBooksContributions.Contribution, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsBookBooksContributions) GetContribution() string {
+	return v.EditionContribution.Contribution
+}
+
+// GetAuthor returns GetNarratorEditionsEditionsBookBooksContributions.Author, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsBookBooksContributions) GetAuthor() EditionContributionAuthorAuthors {
+	return v.EditionContribution.Author
+}
+
+func (v *GetNarratorEditionsEditionsBookBooksContributions) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*GetNarratorEditionsEditionsBookBooksContributions
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.GetNarratorEditionsEditionsBookBooksContributions = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	err = json.Unmarshal(
+		b, &v.EditionContribution)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type __premarshalGetNarratorEditionsEditionsBookBooksContributions struct {
+	Contribution string `json:"contribution"`
+
+	Author EditionContributionAuthorAuthors `json:"author"`
+}
+
+func (v *GetNarratorEditionsEditionsBookBooksContributions) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *GetNarratorEditionsEditionsBookBooksContributions) __premarshalJSON() (*__premarshalGetNarratorEditionsEditionsBookBooksContributions, error) {
+	var retval __premarshalGetNarratorEditionsEditionsBookBooksContributions
+
+	retval.Contribution = v.EditionContribution.Contribution
+	retval.Author = v.EditionContribution.Author
+	return &retval, nil
+}
+
+// GetNarratorEditionsEditionsLanguageLanguages includes the requested fields of the GraphQL type languages.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "languages"
+type GetNarratorEditionsEditionsLanguageLanguages struct {
+	Code3 string `json:"code3"`
+}
+
+// GetCode3 returns GetNarratorEditionsEditionsLanguageLanguages.Code3, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsLanguageLanguages) GetCode3() string { return v.Code3 }
+
+// GetNarratorEditionsEditionsNarratorContributions includes the requested fields of the GraphQL type contributions.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "contributions"
+type GetNarratorEditionsEditionsNarratorContributions struct {
+	Contribution string `json:"contribution"`
+	// An object relationship
+	Author GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors `json:"author"`
+}
+
+// GetContribution returns GetNarratorEditionsEditionsNarratorContributions.Contribution, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsNarratorContributions) GetContribution() string {
+	return v.Contribution
+}
+
+// GetAuthor returns GetNarratorEditionsEditionsNarratorContributions.Author, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsNarratorContributions) GetAuthor() GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors {
+	return v.Author
+}
+
+// GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors includes the requested fields of the GraphQL type authors.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "authors"
+type GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors struct {
+	Id   int64  `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// GetId returns GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors.Id, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors) GetId() int64 { return v.Id }
+
+// GetName returns GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors.Name, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors) GetName() string {
+	return v.Name
+}
+
+// GetSlug returns GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors.Slug, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditionsNarratorContributionsAuthorAuthors) GetSlug() string {
+	return v.Slug
+}
+
+// GetNarratorEditionsResponse is returned by GetNarratorEditions on success.
+type GetNarratorEditionsResponse struct {
+	// An array relationship
+	Editions []GetNarratorEditionsEditions `json:"editions"`
+}
+
+// GetEditions returns GetNarratorEditionsResponse.Editions, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsResponse) GetEditions() []GetNarratorEditionsEditions { return v.Editions }
 
 // GetRecommendedBooks_trendingTrendingBookType includes the requested fields of the GraphQL type TrendingBookType.
 type GetRecommendedBooks_trendingTrendingBookType struct {
@@ -1730,6 +2097,11 @@ func (v *GetWorkBooks_by_pkBooksEditions) GetBook_id() int64 { return v.EditionI
 // GetScore returns GetWorkBooks_by_pkBooksEditions.Score, and is useful for accessing the field via an interface.
 func (v *GetWorkBooks_by_pkBooksEditions) GetScore() int64 { return v.EditionInfo.Score }
 
+// GetContributions returns GetWorkBooks_by_pkBooksEditions.Contributions, and is useful for accessing the field via an interface.
+func (v *GetWorkBooks_by_pkBooksEditions) GetContributions() []EditionInfoContributions {
+	return v.EditionInfo.Contributions
+}
+
 func (v *GetWorkBooks_by_pkBooksEditions) UnmarshalJSON(b []byte) error {
 
 	if string(b) == "null" {
@@ -1789,6 +2161,8 @@ type __premarshalGetWorkBooks_by_pkBooksEditions struct {
 	Book_id int64 `json:"book_id"`
 
 	Score int64 `json:"score"`
+
+	Contributions []EditionInfoContributions `json:"contributions"`
 }
 
 func (v *GetWorkBooks_by_pkBooksEditions) MarshalJSON() ([]byte, error) {
@@ -1819,6 +2193,7 @@ func (v *GetWorkBooks_by_pkBooksEditions) __premarshalJSON() (*__premarshalGetWo
 	retval.Users_read_count = v.EditionInfo.Users_read_count
 	retval.Book_id = v.EditionInfo.Book_id
 	retval.Score = v.EditionInfo.Score
+	retval.Contributions = v.EditionInfo.Contributions
 	return &retval, nil
 }
 
@@ -1854,6 +2229,22 @@ type GetWorkResponse struct {
 
 // GetBooks_by_pk returns GetWorkResponse.Books_by_pk, and is useful for accessing the field via an interface.
 func (v *GetWorkResponse) GetBooks_by_pk() GetWorkBooks_by_pkBooks { return v.Books_by_pk }
+
+// SearchNarratorsResponse is returned by SearchNarrators on success.
+type SearchNarratorsResponse struct {
+	Search SearchNarratorsSearchSearchOutput `json:"search"`
+}
+
+// GetSearch returns SearchNarratorsResponse.Search, and is useful for accessing the field via an interface.
+func (v *SearchNarratorsResponse) GetSearch() SearchNarratorsSearchSearchOutput { return v.Search }
+
+// SearchNarratorsSearchSearchOutput includes the requested fields of the GraphQL type SearchOutput.
+type SearchNarratorsSearchSearchOutput struct {
+	Ids []int64 `json:"ids"`
+}
+
+// GetIds returns SearchNarratorsSearchSearchOutput.Ids, and is useful for accessing the field via an interface.
+func (v *SearchNarratorsSearchSearchOutput) GetIds() []int64 { return v.Ids }
 
 // SearchResponse is returned by Search on success.
 type SearchResponse struct {
@@ -2125,6 +2516,42 @@ type __GetEditionInput struct {
 // GetEditionID returns __GetEditionInput.EditionID, and is useful for accessing the field via an interface.
 func (v *__GetEditionInput) GetEditionID() int64 { return v.EditionID }
 
+// __GetNarratorCandidatesInput is used internally by genqlient
+type __GetNarratorCandidatesInput struct {
+	Ids   []int64  `json:"ids"`
+	Roles []string `json:"roles"`
+	Limit int64    `json:"limit"`
+}
+
+// GetIds returns __GetNarratorCandidatesInput.Ids, and is useful for accessing the field via an interface.
+func (v *__GetNarratorCandidatesInput) GetIds() []int64 { return v.Ids }
+
+// GetRoles returns __GetNarratorCandidatesInput.Roles, and is useful for accessing the field via an interface.
+func (v *__GetNarratorCandidatesInput) GetRoles() []string { return v.Roles }
+
+// GetLimit returns __GetNarratorCandidatesInput.Limit, and is useful for accessing the field via an interface.
+func (v *__GetNarratorCandidatesInput) GetLimit() int64 { return v.Limit }
+
+// __GetNarratorEditionsInput is used internally by genqlient
+type __GetNarratorEditionsInput struct {
+	Id     int64    `json:"id"`
+	Roles  []string `json:"roles"`
+	Limit  int64    `json:"limit"`
+	Offset int64    `json:"offset"`
+}
+
+// GetId returns __GetNarratorEditionsInput.Id, and is useful for accessing the field via an interface.
+func (v *__GetNarratorEditionsInput) GetId() int64 { return v.Id }
+
+// GetRoles returns __GetNarratorEditionsInput.Roles, and is useful for accessing the field via an interface.
+func (v *__GetNarratorEditionsInput) GetRoles() []string { return v.Roles }
+
+// GetLimit returns __GetNarratorEditionsInput.Limit, and is useful for accessing the field via an interface.
+func (v *__GetNarratorEditionsInput) GetLimit() int64 { return v.Limit }
+
+// GetOffset returns __GetNarratorEditionsInput.Offset, and is useful for accessing the field via an interface.
+func (v *__GetNarratorEditionsInput) GetOffset() int64 { return v.Offset }
+
 // __GetRecommendedInput is used internally by genqlient
 type __GetRecommendedInput struct {
 	From   string `json:"from"`
@@ -2184,6 +2611,14 @@ type __SearchInput struct {
 
 // GetQuery returns __SearchInput.Query, and is useful for accessing the field via an interface.
 func (v *__SearchInput) GetQuery() string { return v.Query }
+
+// __SearchNarratorsInput is used internally by genqlient
+type __SearchNarratorsInput struct {
+	Query string `json:"query"`
+}
+
+// GetQuery returns __SearchNarratorsInput.Query, and is useful for accessing the field via an interface.
+func (v *__SearchNarratorsInput) GetQuery() string { return v.Query }
 
 // The query executed by GetAuthor.
 const GetAuthor_Operation = `
@@ -2346,6 +2781,9 @@ fragment EditionInfo on editions {
 	users_read_count
 	book_id
 	score
+	contributions {
+		... EditionContribution
+	}
 }
 fragment WorkInfo on books {
 	id
@@ -2369,6 +2807,13 @@ fragment WorkInfo on books {
 	rating
 	ratings_count
 	... DefaultEditions
+}
+fragment EditionContribution on contributions {
+	contribution
+	author {
+		id
+		name
+	}
 }
 fragment DefaultEditions on books {
 	id
@@ -2432,6 +2877,127 @@ func GetEdition(
 	}
 
 	data_ = &GetEditionResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by GetNarratorCandidates.
+const GetNarratorCandidates_Operation = `
+query GetNarratorCandidates ($ids: [Int!]!, $roles: [String!]!, $limit: Int!) {
+	authors(where: {id:{_in:$ids}}) {
+		id
+		name
+		slug
+		contributions(where: {contributable_type:{_eq:"Edition"},contribution:{_in:$roles}}, limit: $limit) {
+			contributable_id
+		}
+	}
+}
+`
+
+// GetNarratorCandidates loads search hits with the editions they narrated, so
+// they can be counted. Only ids are fetched to keep the payload small.
+func GetNarratorCandidates(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	ids []int64,
+	roles []string,
+	limit int64,
+) (data_ *GetNarratorCandidatesResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "GetNarratorCandidates",
+		Query:  GetNarratorCandidates_Operation,
+		Variables: &__GetNarratorCandidatesInput{
+			Ids:   ids,
+			Roles: roles,
+			Limit: limit,
+		},
+	}
+
+	data_ = &GetNarratorCandidatesResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by GetNarratorEditions.
+const GetNarratorEditions_Operation = `
+query GetNarratorEditions ($id: Int!, $roles: [String!]!, $limit: Int!, $offset: Int!) {
+	editions(where: {contributions:{author_id:{_eq:$id},contribution:{_in:$roles}},book:{book_status_id:{_eq:"1"}}}, order_by: [{release_date:desc_nulls_last},{id:desc}], limit: $limit, offset: $offset) {
+		id
+		title
+		subtitle
+		asin
+		isbn_13
+		edition_format
+		audio_seconds
+		release_date
+		language {
+			code3
+		}
+		book_id
+		narrator: contributions(where: {author_id:{_eq:$id},contribution:{_in:$roles}}, limit: 1) {
+			contribution
+			author {
+				id
+				name
+				slug
+			}
+		}
+		book {
+			id
+			title
+			contributions {
+				... EditionContribution
+			}
+		}
+	}
+}
+fragment EditionContribution on contributions {
+	contribution
+	author {
+		id
+		name
+	}
+}
+`
+
+// GetNarratorEditions lists the editions an author narrated, newest first.
+// Variables are not allowed in fragments here (the batching client only
+// renames variables in the operation), so the selection is written out.
+func GetNarratorEditions(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	id int64,
+	roles []string,
+	limit int64,
+	offset int64,
+) (data_ *GetNarratorEditionsResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "GetNarratorEditions",
+		Query:  GetNarratorEditions_Operation,
+		Variables: &__GetNarratorEditionsInput{
+			Id:     id,
+			Roles:  roles,
+			Limit:  limit,
+			Offset: offset,
+		},
+	}
+
+	data_ = &GetNarratorEditionsResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(
@@ -2586,6 +3152,9 @@ fragment EditionInfo on editions {
 	users_read_count
 	book_id
 	score
+	contributions {
+		... EditionContribution
+	}
 }
 fragment DefaultEditions on books {
 	id
@@ -2618,6 +3187,13 @@ fragment DefaultEditions on books {
 	}
 	fallback: editions(order_by: {id:desc}, limit: 1) {
 		id
+	}
+}
+fragment EditionContribution on contributions {
+	contribution
+	author {
+		id
+		name
 	}
 }
 fragment Contributions on contributions {
@@ -2718,6 +3294,42 @@ func Search(
 	}
 
 	data_ = &SearchResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by SearchNarrators.
+const SearchNarrators_Operation = `
+query SearchNarrators ($query: String!) {
+	search(query: $query, per_page: 10, query_type: "author") {
+		ids
+	}
+}
+`
+
+// SearchNarrators finds author records by name. Narrators are authors on
+// Hardcover.
+func SearchNarrators(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	query string,
+) (data_ *SearchNarratorsResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "SearchNarrators",
+		Query:  SearchNarrators_Operation,
+		Variables: &__SearchNarratorsInput{
+			Query: query,
+		},
+	}
+
+	data_ = &SearchNarratorsResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(

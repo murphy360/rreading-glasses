@@ -320,7 +320,12 @@ func mapHardcoverToWorkResource(ctx context.Context, edition hardcover.EditionIn
 		AverageRating: work.Rating,
 	}
 
-	bookRsc.Contributors = []contributorResource{{ForeignID: author.Id, Role: "Author"}}
+	// The primary author stays first: clients (and saveEditions) read the
+	// first contributor as the author. Narrators follow it.
+	bookRsc.Contributors = append(
+		[]contributorResource{{ForeignID: author.Id, Role: "Author"}},
+		hardcoverNarrators(edition.Contributions)...,
+	)
 	authorRsc.Works = []workResource{workRsc}
 	workRsc.Authors = []AuthorResource{authorRsc}
 	workRsc.Books = []bookResource{bookRsc} // TODO: Add best book here as well?
