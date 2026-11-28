@@ -21,6 +21,19 @@ fragment EditionInfo on editions {
   users_read_count
   book_id
   score
+  contributions {
+    ...EditionContribution
+  }
+}
+
+# EditionContribution is a light contribution (no bio) used for an edition's
+# narrators and other credits.
+fragment EditionContribution on contributions {
+  contribution
+  author {
+    id
+    name
+  }
 }
 
 fragment Contributions on contributions {
@@ -200,5 +213,83 @@ query GetSeries($seriesID: Int!, $limit: Int!, $offset: Int!) {
 query GetRecommended($from: date!, $to: date!, $limit: Int!, $offset: Int!) {
   books_trending(from: $from, to: $to, limit: $limit, offset: $offset) {
     workIDs: ids
+  }
+}
+
+# GetNarratorEditions lists the editions an author narrated, newest first.
+# Variables are not allowed in fragments here (the batching client only
+# renames variables in the operation), so the selection is written out.
+query GetNarratorEditions(
+  $id: Int!
+  $roles: [String!]!
+  $limit: Int!
+  $offset: Int!
+) {
+  editions(
+    where: {
+      contributions: { author_id: { _eq: $id }, contribution: { _in: $roles } }
+      book: { book_status_id: { _eq: "1" } }
+    }
+    order_by: [{ release_date: desc_nulls_last }, { id: desc }]
+    limit: $limit
+    offset: $offset
+  ) {
+    id
+    title
+    subtitle
+    asin
+    isbn_13
+    edition_format
+    audio_seconds
+    release_date
+    language {
+      code3
+    }
+    book_id
+    narrator: contributions(
+      where: { author_id: { _eq: $id }, contribution: { _in: $roles } }
+      limit: 1
+    ) {
+      contribution
+      author {
+        id
+        name
+        slug
+      }
+    }
+    book {
+      id
+      title
+      contributions {
+        ...EditionContribution
+      }
+    }
+  }
+}
+
+# SearchNarrators finds author records by name. Narrators are authors on
+# Hardcover.
+query SearchNarrators($query: String!) {
+  search(query: $query, per_page: 10, query_type: "author") {
+    ids
+  }
+}
+
+# GetNarratorCandidates loads search hits with the editions they narrated, so
+# they can be counted. Only ids are fetched to keep the payload small.
+query GetNarratorCandidates($ids: [Int!]!, $roles: [String!]!, $limit: Int!) {
+  authors(where: { id: { _in: $ids } }) {
+    id
+    name
+    slug
+    contributions(
+      where: {
+        contributable_type: { _eq: "Edition" }
+        contribution: { _in: $roles }
+      }
+      limit: $limit
+    ) {
+      contributable_id
+    }
   }
 }
