@@ -122,6 +122,7 @@ fragment EditionInfo on editions {
   asin
   isbn_13
   edition_format
+  reading_format_id
   pages
   audio_seconds
   language {

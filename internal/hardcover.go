@@ -324,7 +324,7 @@ func mapHardcoverToWorkResource(ctx context.Context, edition hardcover.EditionIn
 	// first contributor as the author. Narrators follow it.
 	bookRsc.Contributors = append(
 		[]contributorResource{{ForeignID: author.Id, Role: "Author"}},
-		hardcoverNarrators(edition.Contributions)...,
+		hardcoverNarrators(edition.Contributions, edition.Reading_format_id, edition.Edition_format)...,
 	)
 	authorRsc.Works = []workResource{workRsc}
 	workRsc.Authors = []AuthorResource{authorRsc}

@@ -622,14 +622,15 @@ func (v *EditionContributionAuthorAuthors) GetName() string { return v.Name }
 //
 // columns and relationships of "editions"
 type EditionInfo struct {
-	Id             int64  `json:"id"`
-	Title          string `json:"title"`
-	Subtitle       string `json:"subtitle"`
-	Asin           string `json:"asin"`
-	Isbn_13        string `json:"isbn_13"`
-	Edition_format string `json:"edition_format"`
-	Pages          int64  `json:"pages"`
-	Audio_seconds  int64  `json:"audio_seconds"`
+	Id                int64  `json:"id"`
+	Title             string `json:"title"`
+	Subtitle          string `json:"subtitle"`
+	Asin              string `json:"asin"`
+	Isbn_13           string `json:"isbn_13"`
+	Edition_format    string `json:"edition_format"`
+	Reading_format_id int64  `json:"reading_format_id"`
+	Pages             int64  `json:"pages"`
+	Audio_seconds     int64  `json:"audio_seconds"`
 	// An object relationship
 	Language EditionInfoLanguageLanguages `json:"language"`
 	// An object relationship
@@ -662,6 +663,9 @@ func (v *EditionInfo) GetIsbn_13() string { return v.Isbn_13 }
 
 // GetEdition_format returns EditionInfo.Edition_format, and is useful for accessing the field via an interface.
 func (v *EditionInfo) GetEdition_format() string { return v.Edition_format }
+
+// GetReading_format_id returns EditionInfo.Reading_format_id, and is useful for accessing the field via an interface.
+func (v *EditionInfo) GetReading_format_id() int64 { return v.Reading_format_id }
 
 // GetPages returns EditionInfo.Pages, and is useful for accessing the field via an interface.
 func (v *EditionInfo) GetPages() int64 { return v.Pages }
@@ -1144,6 +1148,11 @@ func (v *GetEditionEditions_by_pkEditions) GetEdition_format() string {
 	return v.EditionInfo.Edition_format
 }
 
+// GetReading_format_id returns GetEditionEditions_by_pkEditions.Reading_format_id, and is useful for accessing the field via an interface.
+func (v *GetEditionEditions_by_pkEditions) GetReading_format_id() int64 {
+	return v.EditionInfo.Reading_format_id
+}
+
 // GetPages returns GetEditionEditions_by_pkEditions.Pages, and is useful for accessing the field via an interface.
 func (v *GetEditionEditions_by_pkEditions) GetPages() int64 { return v.EditionInfo.Pages }
 
@@ -1238,6 +1247,8 @@ type __premarshalGetEditionEditions_by_pkEditions struct {
 
 	Edition_format string `json:"edition_format"`
 
+	Reading_format_id int64 `json:"reading_format_id"`
+
 	Pages int64 `json:"pages"`
 
 	Audio_seconds int64 `json:"audio_seconds"`
@@ -1281,6 +1292,7 @@ func (v *GetEditionEditions_by_pkEditions) __premarshalJSON() (*__premarshalGetE
 	retval.Asin = v.EditionInfo.Asin
 	retval.Isbn_13 = v.EditionInfo.Isbn_13
 	retval.Edition_format = v.EditionInfo.Edition_format
+	retval.Reading_format_id = v.EditionInfo.Reading_format_id
 	retval.Pages = v.EditionInfo.Pages
 	retval.Audio_seconds = v.EditionInfo.Audio_seconds
 	retval.Language = v.EditionInfo.Language
@@ -1549,14 +1561,15 @@ func (v *GetNarratorCandidatesResponse) GetAuthors() []GetNarratorCandidatesAuth
 //
 // columns and relationships of "editions"
 type GetNarratorEditionsEditions struct {
-	Id             int64  `json:"id"`
-	Title          string `json:"title"`
-	Subtitle       string `json:"subtitle"`
-	Asin           string `json:"asin"`
-	Isbn_13        string `json:"isbn_13"`
-	Edition_format string `json:"edition_format"`
-	Audio_seconds  int64  `json:"audio_seconds"`
-	Release_date   string `json:"release_date"`
+	Id                int64  `json:"id"`
+	Title             string `json:"title"`
+	Subtitle          string `json:"subtitle"`
+	Asin              string `json:"asin"`
+	Isbn_13           string `json:"isbn_13"`
+	Edition_format    string `json:"edition_format"`
+	Reading_format_id int64  `json:"reading_format_id"`
+	Audio_seconds     int64  `json:"audio_seconds"`
+	Release_date      string `json:"release_date"`
 	// An object relationship
 	Language GetNarratorEditionsEditionsLanguageLanguages `json:"language"`
 	Book_id  int64                                        `json:"book_id"`
@@ -1583,6 +1596,9 @@ func (v *GetNarratorEditionsEditions) GetIsbn_13() string { return v.Isbn_13 }
 
 // GetEdition_format returns GetNarratorEditionsEditions.Edition_format, and is useful for accessing the field via an interface.
 func (v *GetNarratorEditionsEditions) GetEdition_format() string { return v.Edition_format }
+
+// GetReading_format_id returns GetNarratorEditionsEditions.Reading_format_id, and is useful for accessing the field via an interface.
+func (v *GetNarratorEditionsEditions) GetReading_format_id() int64 { return v.Reading_format_id }
 
 // GetAudio_seconds returns GetNarratorEditionsEditions.Audio_seconds, and is useful for accessing the field via an interface.
 func (v *GetNarratorEditionsEditions) GetAudio_seconds() int64 { return v.Audio_seconds }
@@ -2050,6 +2066,11 @@ func (v *GetWorkBooks_by_pkBooksEditions) GetEdition_format() string {
 	return v.EditionInfo.Edition_format
 }
 
+// GetReading_format_id returns GetWorkBooks_by_pkBooksEditions.Reading_format_id, and is useful for accessing the field via an interface.
+func (v *GetWorkBooks_by_pkBooksEditions) GetReading_format_id() int64 {
+	return v.EditionInfo.Reading_format_id
+}
+
 // GetPages returns GetWorkBooks_by_pkBooksEditions.Pages, and is useful for accessing the field via an interface.
 func (v *GetWorkBooks_by_pkBooksEditions) GetPages() int64 { return v.EditionInfo.Pages }
 
@@ -2140,6 +2161,8 @@ type __premarshalGetWorkBooks_by_pkBooksEditions struct {
 
 	Edition_format string `json:"edition_format"`
 
+	Reading_format_id int64 `json:"reading_format_id"`
+
 	Pages int64 `json:"pages"`
 
 	Audio_seconds int64 `json:"audio_seconds"`
@@ -2182,6 +2205,7 @@ func (v *GetWorkBooks_by_pkBooksEditions) __premarshalJSON() (*__premarshalGetWo
 	retval.Asin = v.EditionInfo.Asin
 	retval.Isbn_13 = v.EditionInfo.Isbn_13
 	retval.Edition_format = v.EditionInfo.Edition_format
+	retval.Reading_format_id = v.EditionInfo.Reading_format_id
 	retval.Pages = v.EditionInfo.Pages
 	retval.Audio_seconds = v.EditionInfo.Audio_seconds
 	retval.Language = v.EditionInfo.Language
@@ -2765,6 +2789,7 @@ fragment EditionInfo on editions {
 	asin
 	isbn_13
 	edition_format
+	reading_format_id
 	pages
 	audio_seconds
 	language {
@@ -2904,6 +2929,8 @@ query GetNarratorCandidates ($ids: [Int!]!, $roles: [String!]!, $limit: Int!) {
 
 // GetNarratorCandidates loads search hits with the editions they narrated, so
 // they can be counted. Only ids are fetched to keep the payload small.
+// The count includes ambiguous roles ("Reader") on print editions. That is
+// fine: it only ranks candidates. GET /narrator/{id} applies the audio rule.
 func GetNarratorCandidates(
 	ctx_ context.Context,
 	client_ graphql.Client,
@@ -2943,13 +2970,14 @@ query GetNarratorEditions ($id: Int!, $roles: [String!]!, $limit: Int!, $offset:
 		asin
 		isbn_13
 		edition_format
+		reading_format_id
 		audio_seconds
 		release_date
 		language {
 			code3
 		}
 		book_id
-		narrator: contributions(where: {author_id:{_eq:$id},contribution:{_in:$roles}}, limit: 1) {
+		narrator: contributions(where: {author_id:{_eq:$id},contribution:{_in:$roles}}) {
 			contribution
 			author {
 				id
@@ -3136,6 +3164,7 @@ fragment EditionInfo on editions {
 	asin
 	isbn_13
 	edition_format
+	reading_format_id
 	pages
 	audio_seconds
 	language {
