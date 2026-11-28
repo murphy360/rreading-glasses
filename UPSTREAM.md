@@ -37,4 +37,5 @@ Never offered upstream (subjects start with `Fork:`).
 
 - 2026-11-28: forked; image workflow; free-tier limits (#4) and narrators (#3, #5, #6) merged; `:hardcover` deployed on dontpanic.
 - 2026-11-28: carried upstream #614 (#7, rebased to keep jlafuenti as author); audio-only rule for Reader, Reading and Narration (#9); both deployed. Race fix for #612 in progress.
+- 2026-11-28: thank-you comment for #614 drafted (`~/Software/rreading-glasses-upstream-comment-614.md`), waiting for a real cold-rebuild result and the owner's yes.
 - 2026-11-28: draft upstream issue for narrators written (`~/Software/rreading-glasses-upstream-issue-narrators.md`), not posted.
