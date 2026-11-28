@@ -21,10 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeHardcover is a stand-in for Hardcover's GraphQL endpoint. It answers
+// fakeTierServer is a stand-in for Hardcover's GraphQL endpoint. It answers
 // batched "thing" queries, and can refuse requests the way Hardcover's free
 // tier does.
-type fakeHardcover struct {
+type fakeTierServer struct {
 	capacity   int    // capacity is the most top-level fields allowed in one request (0 for no limit).
 	throttle   int32  // throttle is how many requests get a 429 before the rest succeed.
 	retryAfter string // retryAfter is sent with each 429.
@@ -35,7 +35,7 @@ type fakeHardcover struct {
 	throttled atomic.Int32
 }
 
-func (f *fakeHardcover) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (f *fakeTierServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
 		Variables map[string]any `json:"variables"`
@@ -76,7 +76,7 @@ func (f *fakeHardcover) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
-func (f *fakeHardcover) fieldsPerRequest() []int {
+func (f *fakeTierServer) fieldsPerRequest() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]int(nil), f.requests...)
@@ -122,7 +122,7 @@ func (s *noSleep) sleep(_ context.Context, d time.Duration) error {
 func TestRetryTransportHonoursRetryAfter(t *testing.T) {
 	t.Parallel()
 
-	fake := &fakeHardcover{throttle: 1, retryAfter: "7"}
+	fake := &fakeTierServer{throttle: 1, retryAfter: "7"}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 
@@ -273,9 +273,9 @@ func gaugeValue(t *testing.T, g prometheus.Gauge) float64 {
 	return m.GetGauge().GetValue()
 }
 
-// newFakeHardcoverClient wires a batched client to the fake server the way
+// newTierClient wires a batched client to the fake server the way
 // cmd/rghc does, with backoff shortened for tests.
-func newFakeHardcoverClient(t *testing.T, fake *fakeHardcover, every time.Duration, batchSize int) *batchedgqlclient {
+func newTierClient(t *testing.T, fake *fakeTierServer, every time.Duration, batchSize int) *batchedgqlclient {
 	t.Helper()
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
@@ -311,9 +311,9 @@ func getThings(t *testing.T, gql graphql.Client, n int) []error {
 func TestBatchSplitsOverCapacity(t *testing.T) {
 	t.Parallel()
 
-	fake := &fakeHardcover{capacity: 3}
+	fake := &fakeTierServer{capacity: 3}
 	// Flush by hand, so all 8 queries are sure to land in one batch.
-	gql := newFakeHardcoverClient(t, fake, time.Hour, 8)
+	gql := newTierClient(t, fake, time.Hour, 8)
 
 	var errs []error
 	done := make(chan struct{})
@@ -346,8 +346,8 @@ func TestBatchSplitsOverCapacity(t *testing.T) {
 func TestBatchRetries429(t *testing.T) {
 	t.Parallel()
 
-	fake := &fakeHardcover{throttle: 2, retryAfter: "0"}
-	gql := newFakeHardcoverClient(t, fake, 10*time.Millisecond, 8)
+	fake := &fakeTierServer{throttle: 2, retryAfter: "0"}
+	gql := newTierClient(t, fake, 10*time.Millisecond, 8)
 
 	for _, err := range getThings(t, gql, 5) {
 		assert.NoError(t, err)

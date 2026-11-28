@@ -173,6 +173,67 @@
                 }
             }
         },
+        "/narrator/search": {
+            "get": {
+                "description": "Fork, Hardcover build only. Candidates who narrated nothing are left out; the most narrated come first. Returns 501 on the Goodreads build.",
+                "summary": "Find narrators by name",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The narrator's name",
+                        "name": "q",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal.NarratorSearchResource"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request"
+                    },
+                    "501": {
+                        "description": "Not Implemented"
+                    }
+                }
+            }
+        },
+        "/narrator/{narratorId}": {
+            "get": {
+                "description": "Fork, Hardcover build only. Editions are newest first and include pre-orders. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.",
+                "summary": "Fetch a narrator and the editions they narrated",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Narrator ID (a Hardcover author ID)",
+                        "name": "narratorId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal.NarratorResource"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found"
+                    },
+                    "501": {
+                        "description": "Not Implemented"
+                    }
+                }
+            }
+        },
         "/recommended": {
             "get": {
                 "description": "This matches what you see on the upstream website's \"trending\" page.",
@@ -312,6 +373,102 @@
                     "items": {
                         "$ref": "#/definitions/internal.workResource"
                     }
+                }
+            }
+        },
+        "internal.NarratedAuthorResource": {
+            "type": "object",
+            "properties": {
+                "ForeignId": {
+                    "type": "integer"
+                },
+                "Name": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal.NarratedBookResource": {
+            "type": "object",
+            "properties": {
+                "Asin": {
+                    "type": "string"
+                },
+                "AudioSeconds": {
+                    "type": "integer"
+                },
+                "Author": {
+                    "$ref": "#/definitions/internal.NarratedAuthorResource"
+                },
+                "ForeignId": {
+                    "description": "Edition ID, as on /book/{id}.",
+                    "type": "integer"
+                },
+                "ForeignWorkId": {
+                    "description": "Work ID, as on /work/{id}.",
+                    "type": "integer"
+                },
+                "Format": {
+                    "type": "string"
+                },
+                "FullTitle": {
+                    "type": "string"
+                },
+                "Isbn13": {
+                    "type": "string"
+                },
+                "Language": {
+                    "type": "string"
+                },
+                "ReleaseDate": {
+                    "type": "string"
+                },
+                "ReleaseDateRaw": {
+                    "type": "string"
+                },
+                "Role": {
+                    "description": "Hardcover's contribution, e.g. \"Narrator\".",
+                    "type": "string"
+                },
+                "Title": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal.NarratorResource": {
+            "type": "object",
+            "properties": {
+                "Books": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal.NarratedBookResource"
+                    }
+                },
+                "ForeignId": {
+                    "type": "integer"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "Url": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal.NarratorSearchResource": {
+            "type": "object",
+            "properties": {
+                "ForeignId": {
+                    "type": "integer"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "NarratedCount": {
+                    "description": "Narrated editions, capped at 1,000.",
+                    "type": "integer"
+                },
+                "Url": {
+                    "type": "string"
                 }
             }
         },
@@ -479,6 +636,10 @@
             "properties": {
                 "ForeignId": {
                     "type": "integer"
+                },
+                "Name": {
+                    "description": "Fork: set on narrators only.",
+                    "type": "string"
                 },
                 "Role": {
                     "type": "string"

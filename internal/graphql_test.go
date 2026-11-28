@@ -108,6 +108,13 @@ fragment DefaultEditions on books {
     id
   }
 }
+fragment EditionContribution on contributions {
+  contribution
+  author {
+    id
+    name
+  }
+}
 fragment EditionInfo on editions {
   id
   title
@@ -131,6 +138,9 @@ fragment EditionInfo on editions {
   users_read_count
   book_id
   score
+  contributions {
+    ...EditionContribution
+  }
 }
 fragment WorkInfo on books {
   id

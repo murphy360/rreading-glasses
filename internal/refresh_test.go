@@ -91,8 +91,11 @@ func TestIncompleteAuthorRefreshRetried(t *testing.T) {
 
 			// First request: cache miss, refresh runs and is cut short.
 			assert.Equal(t, 1, works())
-			require.Eventually(t, func() bool { return listings.Load() >= 1 }, 5*time.Second, 10*time.Millisecond)
-			waitForDenorm(ctrl)
+			// Wait for it to finish. (waitForDenorm's pending-edge gauge can
+			// stay above zero, so it isn't used here.)
+			require.Eventually(t, func() bool {
+				return listings.Load() >= 1 && ctrl.metrics.refreshWaitingGet() == 0
+			}, 5*time.Second, 10*time.Millisecond)
 
 			if !tt.retry {
 				// Upstream behaviour: the partial list is cached as the truth.
@@ -106,7 +109,6 @@ func TestIncompleteAuthorRefreshRetried(t *testing.T) {
 			// The next request (ours, or one the denormalizer makes) refreshes
 			// again, and this time it completes.
 			require.Eventually(t, func() bool { return works() == 2 }, 5*time.Second, 10*time.Millisecond)
-			waitForDenorm(ctrl)
 
 			// A complete refresh is cached as usual.
 			assert.Equal(t, int32(2), authorFetches.Load())

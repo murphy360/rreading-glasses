@@ -84,6 +84,73 @@ Each change can go as its own small pull request, after the owner approves
    code, so upstream may want them on for Goodreads too. Here they are options
    so the Goodreads build behaves exactly as upstream's.
 
+## Narrators (Hardcover build)
+
+Upstream drops narrators: `bestAuthor()` skips Hardcover contributions such
+as "narrator" and "reading". This fork passes them through, so a client can
+follow narrators. The Goodreads build is unchanged.
+
+What differs:
+
+- **Editions list their narrators.** Each edition's `Contributors` keeps the
+  primary author first, as before (`{"ForeignId": ..., "Role": "Author"}`).
+  After it come the narrators: `{"ForeignId": <Hardcover author id>, "Role":
+  "Narrator", "Name": "..."}`, from contributions "narrator", "reading" and
+  "author/narrator" (any case), once each. An author who narrates is listed
+  twice: as Author and as Narrator.
+- **Two new endpoints**, below. They return 501 on the Goodreads build.
+- The edition query asks Hardcover for each edition's contributions (id and
+  name only). The request count does not change.
+
+Why contributors and not a new field: Bookshelf reads only
+`Contributors.First().ForeignId` as the author (`BookInfoProxy.cs`,
+`MapBulkBook` and `GetAuthorId`). It never reads `Role`, and it ignores
+unknown JSON members. So narrators after the author change nothing there.
+The server itself (`saveEditions`) also reads only the first contributor.
+
+### API
+
+`GET /narrator/{id}`: a narrator (a Hardcover author id) and the editions
+they narrated, newest first. Pre-orders (future dates) are included; undated
+editions come last. Cached like authors (about 7 days); `DELETE` refreshes it.
+404 if the id narrated nothing. Up to 1,000 editions, 100 per Hardcover
+request.
+
+```json
+{
+  "ForeignId": 1001, "Name": "Ray Porter", "Url": "https://hardcover.app/authors/ray-porter",
+  "Books": [{
+    "ForeignId": 502, "ForeignWorkId": 9002,
+    "Title": "...", "FullTitle": "...",
+    "ReleaseDate": "2099-01-01", "ReleaseDateRaw": "2099-01-01",
+    "Language": "eng", "Format": "Audible Audio",
+    "Asin": "...", "Isbn13": "...", "AudioSeconds": 58000,
+    "Role": "Narrator",
+    "Author": {"ForeignId": 2002, "Name": "Dennis E. Taylor"}
+  }]
+}
+```
+
+`ForeignId` is the edition (`/book/{id}`), `ForeignWorkId` the work
+(`/work/{id}`), `Author` the primary author (`/author/{id}`). One work can
+appear more than once (several audio editions); dedupe by `ForeignWorkId`.
+
+`GET /narrator/search?q=Ray%20Porter`: candidates for a narrator's name, as
+found by Hardcover's author search (10 hits), with the number of editions
+each narrated (capped at 1,000). Candidates who narrated nothing are left
+out; the most narrated come first. Two Hardcover requests; cached 24 hours.
+
+```json
+[{"ForeignId": 1001, "Name": "Ray Porter", "Url": "https://hardcover.app/authors/ray-porter", "NarratedCount": 450}]
+```
+
+### Offering it upstream
+
+It is written to stand alone: one new file (`internal/narrators.go`), new
+queries, two routes, and the contributor change in `hardcover.go`. Upstream
+could take the contributor change on its own first, since it is invisible to
+existing clients. Not offered yet; the owner decides.
+
 ## Where it runs
 
 One self-hosted instance with its own Postgres serves the owner's Bookshelf

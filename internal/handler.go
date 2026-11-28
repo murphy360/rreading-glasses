@@ -72,6 +72,10 @@ func NewMux(h *Handler, reg *prometheus.Registry) http.Handler {
 	mux.HandleFunc("/author/changed", h.getAuthorChanged)
 	mux.HandleFunc("/series/{seriesID}", h.getSeriesID)
 
+	// Fork: narrators (Hardcover build only).
+	mux.HandleFunc("/narrator/search", h.searchNarrators)
+	mux.HandleFunc("/narrator/{narratorID}", h.getNarratorID)
+
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/profile/", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol/", pprof.Symbol)

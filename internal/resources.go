@@ -101,6 +101,7 @@ type seriesWorkLinkResource struct {
 type contributorResource struct {
 	ForeignID int64  `json:"ForeignId"`
 	Role      string `json:"Role"`
+	Name      string `json:"Name,omitempty"` // Fork: set on narrators only.
 }
 
 // SearchResource represents a single search result.
