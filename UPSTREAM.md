@@ -18,7 +18,7 @@ Fork of [blampe/rreading-glasses](https://github.com/blampe/rreading-glasses). P
 | Denormalization pending count race (CI hang) | `fix/denorm-pending-race` (pending) | #612 | none | `offer/denorm-pending-race` | queued | released upstream |
 | Narrators on editions (Hardcover) | `feat/narrators` (#3, #5, #6) | none | none | none | local | upstream has narrators on editions |
 | Narrator endpoints `/narrator/{id}`, `/narrator/search` | (#3, #6) | none | none | none | local | upstream has an equivalent |
-| Ambiguous narrator roles only on audio editions | `feat/reader-audio-only` (pending) | none | none | none | local | goes with narrators |
+| Ambiguous narrator roles only on audio editions | `feat/reader-audio-only` (#9) | none | none | none | local | goes with narrators |
 | Free-tier limits: batch size, 429 retry, daily cap, capacity split, strict batch errors, failed author lists retried | `feat/hardcover-free-tier` (#4) | #595 | #596 by bmbarnett covers batch size and retry | none | carried | upstream merges #596 or equivalent; then offer the extras one at a time |
 | Keep earlier batches when denormalizing (by jlafuenti) | `carry/upstream-614` (#7) | #602 | #614 (not ours) | none | carried | upstream merges #614 |
 
@@ -36,4 +36,5 @@ Never offered upstream (subjects start with `Fork:`).
 ## Log
 
 - 2026-11-28: forked; image workflow; free-tier limits (#4) and narrators (#3, #5, #6) merged; `:hardcover` deployed on dontpanic.
-- 2026-11-28: carried upstream #614 (#7); race fix for #612 and the audio-only rule in progress.
+- 2026-11-28: carried upstream #614 (#7, rebased to keep jlafuenti as author); audio-only rule for Reader, Reading and Narration (#9); both deployed. Race fix for #612 in progress.
+- 2026-11-28: draft upstream issue for narrators written (`~/Software/rreading-glasses-upstream-issue-narrators.md`), not posted.
