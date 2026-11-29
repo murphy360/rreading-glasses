@@ -40,3 +40,4 @@ Never offered upstream (subjects start with `Fork:`).
 - 2026-11-28: race fix for #612 merged in the fork (#10): 4 hangs in 620 stress runs before, none in 3,600 after. Offer branch `offer/denorm-pending-race` (one commit on upstream main, authored by the owner), draft `~/Software/rreading-glasses-upstream-pr-denorm-race.md`, not posted.
 - 2026-11-28: thank-you comment for #614 drafted (`~/Software/rreading-glasses-upstream-comment-614.md`), waiting for a real cold-rebuild result and the owner's yes.
 - 2026-11-28: draft upstream issue for narrators written (`~/Software/rreading-glasses-upstream-issue-narrators.md`), not posted.
+- 2026-11-28: free-tier row: the minute limit is now a token bucket like Hardcover's (10 tokens, 1 a second, one per query in a batch), synced from Hardcover's rate limit headers, with `RG_HC_BURST` (`fix/hardcover-token-bucket`). The request count let 8-query batches through 8 times too fast.

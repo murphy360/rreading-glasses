@@ -212,57 +212,76 @@ func (c *fakeClock) Sleep(_ context.Context, d time.Duration) error {
 	return nil
 }
 
-func newTestBudget(perMinute, perDay int) (*RequestBudget, *fakeClock) {
-	clock := &fakeClock{now: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)}
-	b := NewRequestBudget(perMinute, perDay, nil)
+func newTestBudget(perMinute, burst, perDay int) (*RequestBudget, *fakeClock) {
+	// Start at the real time: tests compare the fake clock with real context
+	// deadlines.
+	clock := &fakeClock{now: time.Now()}
+	b := NewRequestBudget(perMinute, burst, perDay, nil)
 	b.now = clock.Now
 	b.sleep = clock.Sleep
 	return b, clock
 }
 
-func TestRequestBudgetMinute(t *testing.T) {
+func TestRequestBudgetBucket(t *testing.T) {
 	t.Parallel()
 
-	b, clock := newTestBudget(3, 0)
+	b, clock := newTestBudget(60, 10, 0)
 	start := clock.Now()
 
-	for range 3 {
-		require.NoError(t, b.Wait(t.Context()))
+	// A full bucket lets ten one-field requests through at once.
+	for range 10 {
+		require.NoError(t, b.Wait(t.Context(), 1))
 	}
-	assert.Equal(t, start, clock.Now(), "the first three fit in the minute")
+	assert.Equal(t, start, clock.Now(), "the first ten fit in the bucket")
+	assert.InDelta(t, 0, gaugeValue(t, b.metrics.burstTokens), 1e-9)
 
-	require.NoError(t, b.Wait(t.Context()))
-	assert.Equal(t, start.Add(time.Minute), clock.Now(), "the fourth waits for the first to leave the window")
+	// The bucket refills at one token a second.
+	require.NoError(t, b.Wait(t.Context(), 1))
+	assert.Equal(t, start.Add(time.Second), clock.Now())
+
+	// A batch of 8 costs 8 tokens, so it waits for 8 of them.
+	require.NoError(t, b.Wait(t.Context(), 8))
+	assert.Equal(t, start.Add(9*time.Second), clock.Now())
+
+	// A cost bigger than the bucket is clamped, so it does not wait forever.
+	require.NoError(t, b.Wait(t.Context(), 50))
+	assert.Equal(t, start.Add(19*time.Second), clock.Now())
+
+	// Ready waits for room but takes nothing.
+	_ = clock.Sleep(t.Context(), 10*time.Second)
+	require.NoError(t, b.Ready(t.Context(), 8))
+	require.NoError(t, b.Ready(t.Context(), 8))
+	assert.Equal(t, start.Add(29*time.Second), clock.Now())
 }
 
 func TestRequestBudgetDaily(t *testing.T) {
 	t.Parallel()
 
-	b, clock := newTestBudget(0, 10)
+	b, clock := newTestBudget(0, 0, 10)
 	start := clock.Now()
 
 	// Up to 90% of the limit goes at once.
 	for range 9 {
-		require.NoError(t, b.Wait(t.Context()))
+		require.NoError(t, b.Wait(t.Context(), 1))
 	}
 	assert.Equal(t, start, clock.Now())
 	assert.InDelta(t, 9, gaugeValue(t, b.metrics.dailyRequests), 0)
 
 	// Past that, requests are paced at the rate the limit sustains: 10 a day
 	// is one every 2.4 hours.
-	require.NoError(t, b.Wait(t.Context()))
+	require.NoError(t, b.Wait(t.Context(), 1))
 	assert.Equal(t, start.Add(144*time.Minute), clock.Now())
 
 	// At the limit, a request with a deadline that can't be met fails at once.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	err := b.Wait(ctx)
+	err := b.Wait(ctx, 1)
 	require.ErrorIs(t, err, errBudgetExhausted)
 	assert.ErrorIs(t, err, statusErr(http.StatusTooManyRequests))
 	assert.True(t, transientErr(err))
 
 	// Without a deadline it waits for the oldest request to age out.
-	require.NoError(t, b.Wait(context.Background()))
+	require.NoError(t, b.Wait(context.Background(), 1))
 	assert.Equal(t, start.Add(24*time.Hour), clock.Now())
 }
 
@@ -280,7 +299,7 @@ func newTierClient(t *testing.T, fake *fakeTierServer, every time.Duration, batc
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 
-	rt := NewRetryTransport(http.DefaultTransport, NewRequestBudget(0, 0, nil), nil)
+	rt := NewRetryTransport(http.DefaultTransport, NewRequestBudget(0, 0, 0, nil), nil)
 	rt.Backoff = time.Millisecond
 
 	gql, err := NewBatchedGraphQLClient(srv.URL, &http.Client{Transport: rt}, every, batchSize, nil,

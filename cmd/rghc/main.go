@@ -37,10 +37,12 @@ type server struct {
 	HardcoverAuth     string `required:"" env:"HARDCOVER_AUTH" xor:"hardcover-auth" help:"Hardcover Authorization header, e.g. 'Bearer ...'"`
 	HardcoverAuthFile []byte `required:"" type:"filecontent" xor:"hardcover-auth" env:"HARDCOVER_AUTH_FILE" help:"File containing the Hardcover Authorization header, e.g. 'Bearer ...'"`
 
-	// The defaults fit Hardcover's free tier: 60 requests a minute, 10
-	// top-level fields a request, 5,000 requests a day.
-	HardcoverBatchSize   int `default:"8" env:"RG_HC_BATCH_SIZE" help:"Most queries sent to Hardcover in one request. Keep it under your tier's burst capacity."`
-	HardcoverMinuteLimit int `default:"60" env:"RG_HC_MINUTE_LIMIT" help:"Most requests sent to Hardcover a minute (0 for no limit)."`
+	// The defaults fit Hardcover's free tier: a bucket of 10 tokens that
+	// refills at 60 a minute, where each top-level field (each query in a
+	// batch) costs a token, and 5,000 requests a day.
+	HardcoverBatchSize   int `default:"8" env:"RG_HC_BATCH_SIZE" help:"Most queries sent to Hardcover in one request. At most the burst size."`
+	HardcoverMinuteLimit int `default:"60" env:"RG_HC_MINUTE_LIMIT" help:"Tokens a minute Hardcover allows; each query in a batch costs one (0 for no limit)."`
+	HardcoverBurst       int `default:"10" env:"RG_HC_BURST" help:"Most tokens Hardcover lets build up: the burst size of your tier."`
 	HardcoverDailyLimit  int `default:"5000" env:"RG_HC_DAILY_LIMIT" help:"Most requests sent to Hardcover a day (0 for no limit). Requests slow down near it."`
 }
 
@@ -72,15 +74,27 @@ func (s *server) Run() error {
 		},
 	}
 
-	// Retry 429s and 5XXs, and stay inside the tier's request limits.
-	budget := internal.NewRequestBudget(s.HardcoverMinuteLimit, s.HardcoverDailyLimit, reg)
+	// Retry 429s and 5XXs, and stay inside the tier's limits.
+	budget := internal.NewRequestBudget(s.HardcoverMinuteLimit, s.HardcoverBurst, s.HardcoverDailyLimit, reg)
 	hcClient := &http.Client{Transport: internal.NewRetryTransport(hcTransport, budget, reg)}
+
+	// A batch bigger than the burst size can never be sent without a 429.
+	burst := s.HardcoverBurst
+	if burst <= 0 {
+		burst = budget.Capacity()
+	}
+	if burst > 0 && s.HardcoverBatchSize > burst {
+		slog.Warn("batch size is bigger than the burst size, using the burst size",
+			"RG_HC_BATCH_SIZE", s.HardcoverBatchSize, "RG_HC_BURST", burst)
+		s.HardcoverBatchSize = burst
+	}
 
 	gql, err := internal.NewBatchedGraphQLClient(
 		"https://api.hardcover.app/v1/graphql", hcClient, time.Second, s.HardcoverBatchSize, reg,
 		internal.WithTimeout(2*time.Minute), // Room for retries.
 		internal.WithStrictErrors(),
 		internal.WithCapacitySplit(),
+		internal.WithPacer(budget),
 	)
 	if err != nil {
 		return err
