@@ -189,6 +189,40 @@ queries, two routes, and the contributor change in `hardcover.go`. Upstream
 could take the contributor change on its own first, since it is invisible to
 existing clients. Not offered yet; the owner decides.
 
+## Every series of a book (Hardcover build)
+
+Hardcover puts a book in several series at once. *Horus Rising* is in
+"Warhammer 40,000" (unnumbered, over 1,000 books), "The Horus Heresy" #1 and a
+German "Der große Bruderkrieg" #1. Bookshelf's work resource carries series,
+but not whether a book is numbered in them or how big each series is. Tome
+(murphy360/tome#187) uses both to suggest a "universe" above series: a big
+unnumbered series beside a numbered one.
+
+`GET /book/series?title=Horus%20Rising&author=Dan%20Abnett` finds the book with
+Hardcover's book search, loads the first 5 hits' series in one light query,
+and returns the first hit whose title fits (the same words, with or without a
+subtitle, "&" as "and", a leading article dropped) and, when an author is
+given, whose credits have the same surname and first initial:
+
+```json
+{
+  "ForeignId": 7001, "Title": "Horus Rising", "Authors": ["Dan Abnett"],
+  "Series": [
+    {"ForeignId": 501, "Name": "Warhammer 40,000", "Position": null, "BooksCount": 1239},
+    {"ForeignId": 503, "Name": "The Horus Heresy", "Position": 1, "BooksCount": 93}
+  ]
+}
+```
+
+`ForeignId` is the work (`/work/{id}`); a series' `ForeignId` is `/series/{id}`.
+`Position` is null when the book is in the series unnumbered. Each series is
+listed once. Two Hardcover requests (2 tokens); found answers are cached about
+30 days, not found ones like books (7 days). `DELETE` with the same query
+refreshes it. 404 when no hit fits, 501 on the Goodreads build.
+
+It is one new file (`internal/bookseries.go`), one query and one route, and
+could be offered upstream on its own. Not offered; the owner decides.
+
 ## Where it runs
 
 One self-hosted instance with its own Postgres serves the owner's Bookshelf

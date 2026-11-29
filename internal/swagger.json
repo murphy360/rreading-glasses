@@ -123,6 +123,44 @@
                 }
             }
         },
+        "/book/series": {
+            "get": {
+                "description": "Fork, Hardcover build only. Finds the book by title and author and lists every series Hardcover puts it in, with the book's position (null when unnumbered) and each series' book count. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.",
+                "summary": "Every series a book is in",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "The book's title",
+                        "name": "title",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The book's author",
+                        "name": "author",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal.BookSeriesResource"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request"
+                    },
+                    "404": {
+                        "description": "Not Found"
+                    },
+                    "501": {
+                        "description": "Not Implemented"
+                    }
+                }
+            }
+        },
         "/book/{editionID}": {
             "get": {
                 "description": "Fetch a book (edition) by foreign ID. Confusingly an edition's metadata is the same format as a work's metadata.",
@@ -373,6 +411,49 @@
                     "items": {
                         "$ref": "#/definitions/internal.workResource"
                     }
+                }
+            }
+        },
+        "internal.BookSeriesEntryResource": {
+            "type": "object",
+            "properties": {
+                "BooksCount": {
+                    "type": "integer"
+                },
+                "ForeignId": {
+                    "description": "Series ID, as on /series/{id}.",
+                    "type": "integer"
+                },
+                "Name": {
+                    "type": "string"
+                },
+                "Position": {
+                    "description": "Null when the book is not numbered in it.",
+                    "type": "number"
+                }
+            }
+        },
+        "internal.BookSeriesResource": {
+            "type": "object",
+            "properties": {
+                "Authors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "ForeignId": {
+                    "description": "Work ID, as on /work/{id}.",
+                    "type": "integer"
+                },
+                "Series": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal.BookSeriesEntryResource"
+                    }
+                },
+                "Title": {
+                    "type": "string"
                 }
             }
         },
