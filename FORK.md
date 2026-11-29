@@ -23,11 +23,24 @@ upstream on its own.
 
 Upstream's Hardcover build fails on a free-tier API key
 ([blampe/rreading-glasses#595](https://github.com/blampe/rreading-glasses/issues/595)).
-Hardcover's free tier allows 60 requests a minute, 10 top-level fields in one
-request, and 5,000 requests a day:
+Hardcover's free tier limits a key with a token bucket and a daily count:
 
 ```
 ratelimit-policy: "Free";q=60;w=60;burst=10, "daily";q=5000;w=86400
+```
+
+The bucket holds 10 tokens and refills at 1 a second (60 a minute). Every
+top-level field in a request costs one token, so a batch of 8 queries costs
+8. A request that needs more tokens than the bucket holds gets a 429, and one
+with more than 10 fields gets a 403. The daily limit counts accepted
+requests, whatever their size. A 429 does not count against the day.
+Hardcover reports both on every response:
+
+```
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 3
+ratelimit: "Free";r=3;t=7, "daily";r=4980;t=80000
+retry-after: 5        (on a 429)
 ```
 
 Upstream sends batches of 25 fields, so Hardcover refuses them with a 403
@@ -41,8 +54,9 @@ The fork changes this. The Goodreads build does not use any of it.
 | --- | --- | --- |
 | Batch size for Hardcover, default 8 | `cmd/rghc/main.go` | `--hardcover-batch-size`, `RG_HC_BATCH_SIZE` |
 | A batch Hardcover says is too big is split to the size Hardcover reports and sent again. Later batches use that size. | `internal/graphql.go` (`WithCapacitySplit`) | always on for Hardcover |
-| Retry on 429 and 5XX: 5 tries, waits of 2, 4, 8 and 16 seconds, or longer if `Retry-After` says so | `internal/hclimit.go` (`RetryTransport`) | always on for Hardcover |
-| Request budget: at most 60 a minute and 5,000 a day, both sliding windows. Past 90% of the daily limit, requests are paced to one every 17 seconds (the rate 5,000 a day sustains). A request that cannot get a slot before its deadline fails at once with a 429. | `internal/hclimit.go` (`RequestBudget`) | `--hardcover-minute-limit`, `RG_HC_MINUTE_LIMIT`; `--hardcover-daily-limit`, `RG_HC_DAILY_LIMIT` (0 turns a limit off) |
+| Retry on 429 and 5XX: 5 tries. A 5XX waits 2, 4, 8 and 16 seconds, or longer if `Retry-After` says so. A 429 waits for its `Retry-After` (or the backoff if it has none) in the budget, once, and then for the tokens the request needs | `internal/hclimit.go` (`RetryTransport`) | always on for Hardcover |
+| Request budget, a token bucket like Hardcover's: it holds `RG_HC_BURST` tokens (10), refills at `RG_HC_MINUTE_LIMIT` a minute (60, so 1 a second), and a request costs one token per query in its batch. It follows Hardcover's headers: `x-ratelimit-remaining` (or `ratelimit` `r=`), less requests still in flight, lowers the tokens left after each response and sets them after a 429, and a `Retry-After` holds every request until then. Daily: 5,000 accepted requests in a sliding day, unless Hardcover reports its own daily remaining (`x-ratelimit-daily-remaining`, or `ratelimit` `"daily";r=`), which wins until its day resets. Past 90% of the daily limit, requests are paced to one every 17 seconds (the rate 5,000 a day sustains). A request that cannot get a slot before its deadline fails at once with a 429. | `internal/hclimit.go` (`RequestBudget`) | `--hardcover-minute-limit`, `RG_HC_MINUTE_LIMIT`; `--hardcover-burst`, `RG_HC_BURST`; `--hardcover-daily-limit`, `RG_HC_DAILY_LIMIT` (0 turns a limit off) |
+| Batches wait in the queue until the bucket has room for them, so work beyond Hardcover's rate queues up instead of timing out in the HTTP client. A batch size bigger than `RG_HC_BURST` is lowered to it at startup, with a warning. | `internal/graphql.go` (`WithPacer`), `cmd/rghc/main.go` | always on for Hardcover |
 | A batch error that names no query, or a response with no data for a query, fails those queries. Upstream hands them empty data, which looks like "not found" and is cached for a week. | `internal/graphql.go` (`WithStrictErrors`) | always on for Hardcover |
 | An author refresh that found no works, or failed for a reason that may pass (429, 5XX, timeout, a listing page that failed), is not kept as the truth. The cached author is expired and refreshed again on its next request. | `internal/controller.go` (`WithIncompleteAuthorRetry`), one call in `internal/hardcover.go` | always on for Hardcover |
 | A batch timeout of 2 minutes instead of 60 seconds, to leave room for retries | `internal/graphql.go` (`WithTimeout`) | always on for Hardcover |
@@ -51,15 +65,27 @@ Prometheus metrics on `/metrics`:
 
 - `rg_upstream_daily_requests`: requests sent to Hardcover in the last 24 hours.
 - `rg_upstream_daily_limit`: the configured daily limit.
+- `rg_upstream_daily_remaining`: Hardcover's own daily remaining, as it last
+  reported (-1 until it does).
+- `rg_upstream_burst_tokens`: tokens left in the budget's bucket.
 - `rg_upstream_requests_total{status}`: Hardcover responses by status.
 - `rg_upstream_retries_total`: retried requests.
-- `rg_upstream_budget_total{type}`: requests the budget delayed or refused.
+- `rg_upstream_budget_total{type}`: requests the budget delayed or refused
+  (`burst`, `retry_after`, `daily`, `daily_pace`; `ready_*` for batches held
+  in the queue).
 - `rg_gql_total{type="batches_split"}`: batches split because they were too big.
 - `rg_controller_total_operations{type="author_refresh_incomplete"}`: author
   refreshes that will be retried.
 
-The budget counts from when the server starts. It does not know about
-requests made before a restart, or by other clients using the same key.
+The budget's own counts start when the server starts. Hardcover's headers
+fill the gap: the first response after a restart, or after another client of
+the same key used some of it, sets the bucket and the daily remaining to what
+Hardcover says.
+
+Before this (fork PR #4 as first merged) the minute limit counted requests,
+not fields. With batches of 8 that let up to 480 tokens a minute through
+against a refill of 60, and a library rebuild logged about 150 "upstream
+throttled, retrying" lines every 10 minutes.
 
 ### Credit
 

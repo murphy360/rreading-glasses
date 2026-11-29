@@ -193,6 +193,9 @@ type hcMetrics struct {
 	budget        *prometheus.CounterVec // budget counts waits and refusals by limit.
 	dailyRequests prometheus.Gauge       // dailyRequests is how many requests were sent in the last 24 hours.
 	dailyLimit    prometheus.Gauge       // dailyLimit is the configured daily request limit.
+
+	burstTokens    prometheus.Gauge // burstTokens is the tokens left in the budget's bucket.
+	dailyRemaining prometheus.Gauge // dailyRemaining is the upstream's own daily remaining count.
 }
 
 func newHCMetrics(reg *prometheus.Registry) *hcMetrics {
@@ -239,9 +242,26 @@ func newHCMetrics(reg *prometheus.Registry) *hcMetrics {
 				Help:      "Configured daily upstream request limit (0 means none).",
 			},
 		),
+		burstTokens: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "burst_tokens",
+				Help:      "Tokens left in the request budget's bucket (one per top-level field).",
+			},
+		),
+		dailyRemaining: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Namespace: _metricsNamespace,
+				Subsystem: "upstream",
+				Name:      "daily_remaining",
+				Help:      "Daily requests left, as the upstream last reported (-1 until it does).",
+			},
+		),
 	}
+	m.dailyRemaining.Set(-1)
 	if reg != nil {
-		reg.MustRegister(m.requests, m.retries, m.budget, m.dailyRequests, m.dailyLimit)
+		reg.MustRegister(m.requests, m.retries, m.budget, m.dailyRequests, m.dailyLimit, m.burstTokens, m.dailyRemaining)
 	}
 	return m
 }

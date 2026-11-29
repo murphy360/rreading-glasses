@@ -39,6 +39,7 @@ type batchedgqlclient struct {
 	timeout       time.Duration // timeout bounds one batch request, retries included.
 	strict        bool          // strict fails queries instead of resolving them to empty data. See WithStrictErrors.
 	capacitySplit bool          // capacitySplit splits batches the upstream says are too big. See WithCapacitySplit.
+	pacer         Pacer         // pacer holds batches back until the upstream has room. See WithPacer.
 
 	wrapped graphql.Client
 }
@@ -70,6 +71,20 @@ func WithStrictErrors() BatchOption {
 // batch size is lowered so later batches fit.
 func WithCapacitySplit() BatchOption {
 	return func(c *batchedgqlclient) { c.capacitySplit = true }
+}
+
+// Pacer says when the upstream has room for a request of a given cost.
+// [RequestBudget] is one.
+type Pacer interface {
+	Ready(ctx context.Context, cost int) error
+}
+
+// WithPacer holds each batch in the queue until the pacer has room for it.
+// Without it a batch is sent every flush and waits in the HTTP transport,
+// where its timeout runs. With it, work beyond the upstream's rate waits in
+// the queue, where batches also fill up.
+func WithPacer(p Pacer) BatchOption {
+	return func(c *batchedgqlclient) { c.pacer = p }
 }
 
 // NewBatchedGraphQLClient creates a batching GraphQL client. Queries are
@@ -123,13 +138,31 @@ func NewBatchedGraphQLClient(url string, client *http.Client, every time.Duratio
 // can fail without the entire batch failing. The whole batch can still fail in
 // other cases, e.g. 4XX response codes.
 func (c *batchedgqlclient) flush(ctx context.Context) {
+	batch, req, ok := c.pop(ctx)
+	if !ok {
+		return
+	}
+
+	if c.pacer != nil {
+		// Wait here, outside the lock, so queries keep queueing. A batch
+		// sent now would only wait in the transport with its timeout running.
+		_ = c.pacer.Ready(ctx, batch.fields())
+	}
+
+	// Issue the request in a separate goroutine so we can continue to
+	// accumulate queries without needing to wait for the network call.
+	go c.send(ctx, batch, req)
+}
+
+// pop takes the oldest batch off the queue and builds its request.
+func (c *batchedgqlclient) pop(ctx context.Context) (batchedQuery, *graphql.Request, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.metrics.batchesWaitingSet(len(c.queue))
 
 	if len(c.queue) == 0 {
-		return // Nothing to do yet.
+		return batchedQuery{}, nil, false // Nothing to do yet.
 	}
 
 	// Take our oldest batch off the queue.
@@ -142,12 +175,18 @@ func (c *batchedgqlclient) flush(ctx context.Context) {
 	req, err := batch.request()
 	if err != nil {
 		Log(ctx).Error("unable to build query", "err", err)
-		return
+		return batchedQuery{}, nil, false
 	}
+	return batch, req, true
+}
 
-	// Issue the request in a separate goroutine so we can continue to
-	// accumulate queries without needing to wait for the network call.
-	go c.send(ctx, batch, req)
+// fields returns how many top-level fields the batch's request holds, which
+// is what it costs against a burst limit.
+func (b batchedQuery) fields() int {
+	if b.qb != nil && b.qb.op != nil && b.qb.op.SelectionSet != nil {
+		return len(b.qb.op.SelectionSet.Selections)
+	}
+	return len(b.subscribers)
 }
 
 // request builds the batch's merged query.
@@ -170,7 +209,7 @@ func (c *batchedgqlclient) send(ctx context.Context, batch batchedQuery, req *gr
 		Data: &data,
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	reqCtx, cancel := context.WithTimeout(WithRequestCost(ctx, batch.fields()), c.timeout)
 	err := c.wrapped.MakeRequest(reqCtx, req, resp)
 	cancel()
 
