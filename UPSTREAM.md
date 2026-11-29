@@ -20,6 +20,7 @@ Fork of [blampe/rreading-glasses](https://github.com/blampe/rreading-glasses). P
 | Narrator endpoints `/narrator/{id}`, `/narrator/search` | (#3, #6) | none | none | none | local | upstream has an equivalent |
 | Ambiguous narrator roles only on audio editions | `feat/reader-audio-only` (#9) | none | none | none | local | goes with narrators |
 | Free-tier limits: batch size, 429 retry, daily cap, capacity split, strict batch errors, failed author lists retried | `feat/hardcover-free-tier` (#4) | #595 | #596 by bmbarnett covers batch size and retry | none | carried | upstream merges #596 or equivalent; then offer the extras one at a time |
+| Every series of a book, `GET /book/series` (Hardcover) | `feat/book-series-all` | none | none | none | local | upstream has an equivalent |
 | Keep earlier batches when denormalizing (by jlafuenti) | `carry/upstream-614` (#7) | #602 | #614 (not ours) | none | carried | upstream merges #614 |
 
 Offer order: 1) the race fix (small, helps every contributor's CI). 2) An issue asking whether narrators on editions are wanted (blampe planned it in #205), then a small PR if yes. The free-tier extras wait for #596. Draft texts: `~/Software/rreading-glasses-upstream-*.md` on dontpanic.
@@ -41,3 +42,4 @@ Never offered upstream (subjects start with `Fork:`).
 - 2026-11-28: thank-you comment for #614 drafted (`~/Software/rreading-glasses-upstream-comment-614.md`), waiting for a real cold-rebuild result and the owner's yes.
 - 2026-11-28: draft upstream issue for narrators written (`~/Software/rreading-glasses-upstream-issue-narrators.md`), not posted.
 - 2026-11-28: free-tier row: the minute limit is now a token bucket like Hardcover's (10 tokens, 1 a second, one per query in a batch), synced from Hardcover's rate limit headers, with `RG_HC_BURST` (`fix/hardcover-token-bucket`). The request count let 8-query batches through 8 times too fast.
+- 2026-11-29: `GET /book/series?title=&author=` lists every series of a Hardcover book with its position (null when unnumbered) and book count, for Tome's universes (murphy360/tome#187).

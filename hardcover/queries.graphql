@@ -272,6 +272,28 @@ query GetNarratorEditions(
   }
 }
 
+# GetBooksSeries loads search hits with every series each book is in, for
+# GET /book/series. It stays light: ids, titles, credits and the series rows.
+query GetBooksSeries($ids: [Int!]!) {
+  books(where: { id: { _in: $ids } }) {
+    id
+    title
+    contributions {
+      ...EditionContribution
+    }
+    book_series {
+      # Null when the book is in the series but not numbered.
+      # @genqlient(pointer: true)
+      position
+      series {
+        id
+        name
+        books_count
+      }
+    }
+  }
+}
+
 # SearchNarrators finds author records by name. Narrators are authors on
 # Hardcover.
 query SearchNarrators($query: String!) {
