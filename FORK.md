@@ -60,7 +60,7 @@ The fork changes this. The Goodreads build does not use any of it.
 | A batch error that names no query, or a response with no data for a query, fails those queries. Upstream hands them empty data, which looks like "not found" and is cached for a week. | `internal/graphql.go` (`WithStrictErrors`) | always on for Hardcover |
 | An author refresh that found no works, or failed for a reason that may pass (429, 5XX, timeout, a listing page that failed), is not kept as the truth. The cached author is expired and refreshed again on its next request. | `internal/controller.go` (`WithIncompleteAuthorRetry`), one call in `internal/hardcover.go` | always on for Hardcover |
 | A batch timeout of 2 minutes instead of 60 seconds, to leave room for retries | `internal/graphql.go` (`WithTimeout`) | always on for Hardcover |
-| Two lanes: requests a client waits on go ahead of background work, which keeps a reserve of tokens free. See "Interactive lane" below. | `internal/lanes.go`, `internal/graphql.go` (`WithLanes`), `internal/hclimit.go` (`SetReserve`) | `--hardcover-reserve`, `RG_HC_RESERVE` (5); `--hardcover-interactive-wait`, `RG_HC_INTERACTIVE_WAIT` (20s) |
+| Two lanes: requests a client waits on go ahead of background work, which keeps a reserve of tokens free. See "Interactive lane" below. | `internal/lanes.go`, `internal/graphql.go` (`WithLanes`), `internal/hclimit.go` (`SetReserve`) | `--hardcover-reserve`, `RG_HC_RESERVE` (two thirds of the burst); `--hardcover-interactive-wait`, `RG_HC_INTERACTIVE_WAIT` (20s) |
 | A search loads its hits in one request (one token) instead of a work and an edition request per hit (about 31 tokens for 15 hits) | `internal/hardcover.go` (`Search`, query `GetSearchHits`) | always on for Hardcover |
 | A search warms its hits' authors and works (8 works to a query) before it answers, so the lookups a client makes next come from the cache. See "Search warms its works" below. | `internal/controller.go` (`warmSearch`, `warmWorks`), `internal/hardcover.go` (`getWorks`, query `GetWorks`) | always on for Hardcover |
 
@@ -120,7 +120,9 @@ timeouts (murphy360/tome#221).
   No background batch goes while an interactive one waits, so a waiting search
   gets every token as it refills. Background work gets every token interactive
   work does not use.
-- **Reserve.** Background work leaves `RG_HC_RESERVE` tokens (5) in the
+- **Reserve.** Background work leaves `RG_HC_RESERVE` tokens (by default
+  two thirds of the burst: 6 of 10, 20 of 30; it was 5 until the search
+  warm-up below) in the
   bucket, so a search can start at once. The reserve shrinks for a batch too
   big to fit beside it, so background work never waits forever. It costs
   background work no rate, only its burst.
@@ -176,6 +178,13 @@ batched client's next flush (every second): about 2 s apiece.
   answers, and each lookup loads its own work as before.
 - **Cost.** 15 works cost 2 tokens instead of 30. Each author costs what a
   `/author` lookup costs (2 tokens), now in the search instead of after it.
+
+A search by an author's name now costs 15 to 25 tokens at once. With a
+reserve of 5, background work held the bucket at 5, and such a search waited
+for most of its tokens at one a second: 11.3 s for "rivers solomon" on
+dontpanic (9 authors). The reserve now defaults to two thirds of the burst
+(`DefaultReserve`, 20 of 30), so the search's burst is there. Background work
+loses only burst, not rate.
 
 `TestSearchWarmsWorks` plays Bookshelf against a fake Hardcover: a search with
 10 hits, then each hit's author, then each hit's work. Before, the lookups sent
