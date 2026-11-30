@@ -62,6 +62,7 @@ The fork changes this. The Goodreads build does not use any of it.
 | A batch timeout of 2 minutes instead of 60 seconds, to leave room for retries | `internal/graphql.go` (`WithTimeout`) | always on for Hardcover |
 | Two lanes: requests a client waits on go ahead of background work, which keeps a reserve of tokens free. See "Interactive lane" below. | `internal/lanes.go`, `internal/graphql.go` (`WithLanes`), `internal/hclimit.go` (`SetReserve`) | `--hardcover-reserve`, `RG_HC_RESERVE` (5); `--hardcover-interactive-wait`, `RG_HC_INTERACTIVE_WAIT` (20s) |
 | A search loads its hits in one request (one token) instead of a work and an edition request per hit (about 31 tokens for 15 hits) | `internal/hardcover.go` (`Search`, query `GetSearchHits`) | always on for Hardcover |
+| A search warms its hits' works, 8 to a query, before it answers, so the work lookups a client makes next come from the cache. See "Search warms its works" below. | `internal/controller.go` (`warmWorks`), `internal/hardcover.go` (`getWorks`, query `GetWorks`) | always on for Hardcover |
 
 Prometheus metrics on `/metrics`:
 
@@ -87,6 +88,9 @@ Prometheus metrics on `/metrics`:
   caller had given up.
 - `rg_controller_total_operations{type="search_partial"}`: searches answered
   with only their cached hits.
+- `rg_controller_total_operations{type="search_warmed_works"}`: works a
+  search loaded into the cache; `{type="search_warm_failed"}`: searches whose
+  warming failed (their lookups load the works themselves).
 
 The budget's own counts start when the server starts. Hardcover's headers
 fill the gap: the first response after a restart, or after another client of
@@ -137,6 +141,37 @@ Hardcover time, a cold search took 1m43s with one shared queue and 1.2 s with
 lanes; the refreshes finished in 2m52s (the bucket's floor is 2m44s). The test
 runs 40 times faster than real time; `RG_LANE_REALTIME=1` runs it at the real
 rate.
+
+### Search warms its works
+
+After the interactive lane, a search was fast, but a Bookshelf book lookup
+for a new name still took 31 to 32 s, past Tome's 30 s timeout
+(murphy360/tome#224). Bookshelf looks up every hit's work right after the
+search, one at a time: about 15 `GET /work/{id}`. Cold, each was a `GetWork`
+and then a `GetEdition` request, one after the other, and each waited for the
+batched client's next flush (every second): about 2 s apiece.
+
+- **Warm before answering.** When a search has hits whose works are not
+  cached, it loads them before it answers, with `GetWorks`: one query per 8
+  works (one token each, as a query costs one token however many rows it
+  returns), all sent together in one request. Each work is built from its own
+  editions exactly as `GetWork` builds it, and cached the way a `/work` lookup
+  caches it, with the same background edition and author work.
+- **Same lane as the search.** A search a client waits on warms in the
+  interactive lane.
+- **Left for `/work`.** Works that point at a canonical work, works with no
+  primary author, and works whose best edition is not among their editions are
+  not warmed. Their lookup loads them as before.
+- **Best effort.** Warming waits at most 15 s. If it fails, the search still
+  answers, and each lookup loads its own work as before.
+- **Cost.** 15 hits cost 2 tokens instead of 30, and 3 requests (the search,
+  its hits, its works) instead of 32.
+
+`TestSearchWarmsWorks` plays Bookshelf against a fake Hardcover: a search with
+10 hits, then each hit's work. Before, the lookups sent 10 `GetWork` and 10
+`GetEdition` requests; now one request holds two `GetWorks` queries (8 and 2
+works) and every lookup is a cache hit, with the same bodies. On dontpanic
+(2026-11-30) a cold Bookshelf book lookup took 27 to 32 s before.
 
 ### Credit
 

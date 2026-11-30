@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Khan/genqlient/graphql"
@@ -189,26 +190,11 @@ func (g *HCGetter) GetWork(ctx context.Context, workID int64, saveEditions editi
 		return g.GetWork(ctx, resp.Books_by_pk.Canonical_id, saveEditions)
 	}
 
-	if saveEditions != nil {
-		editions := map[editionDedupe]workResource{}
-		for _, e := range resp.Books_by_pk.Editions {
-			key := editionDedupe{
-				title:    strings.ToUpper(e.Title),
-				language: e.Language.Code3,
-				audio:    e.Audio_seconds != 0,
-			}
-			if _, ok := editions[key]; ok {
-				continue // Already saw an edition similar to this one.
-			}
-
-			work, err := mapHardcoverToWorkResource(ctx, e.EditionInfo, resp.Books_by_pk.WorkInfo)
-			if err != nil {
-				continue
-			}
-			editions[key] = work
-		}
-		saveEditions(slices.Collect(maps.Values(editions))...)
+	editions := make([]hardcover.EditionInfo, 0, len(resp.Books_by_pk.Editions))
+	for _, e := range resp.Books_by_pk.Editions {
+		editions = append(editions, e.EditionInfo)
 	}
+	saveWorkEditions(ctx, resp.Books_by_pk.WorkInfo, editions, saveEditions)
 
 	author, err := bestAuthor(hardcover.AsContributions(resp.Books_by_pk.Contributions))
 	if err != nil {
@@ -219,6 +205,132 @@ func (g *HCGetter) GetWork(ctx context.Context, workID int64, saveEditions editi
 	editionID := bestHardcoverEdition(resp.Books_by_pk.DefaultEditions, authorID)
 	workBytes, _, authorID, err = g.GetBook(ctx, editionID, saveEditions)
 	return workBytes, authorID, err
+}
+
+// saveWorkEditions hands a work's editions to saveEditions, one per title,
+// language and audio or not.
+func saveWorkEditions(ctx context.Context, work hardcover.WorkInfo, editions []hardcover.EditionInfo, saveEditions editionsCallback) {
+	if saveEditions == nil {
+		return
+	}
+	deduped := map[editionDedupe]workResource{}
+	for _, e := range editions {
+		key := editionDedupe{
+			title:    strings.ToUpper(e.Title),
+			language: e.Language.Code3,
+			audio:    e.Audio_seconds != 0,
+		}
+		if _, ok := deduped[key]; ok {
+			continue // Already saw an edition similar to this one.
+		}
+
+		w, err := mapHardcoverToWorkResource(ctx, e, work)
+		if err != nil {
+			continue
+		}
+		deduped[key] = w
+	}
+	saveEditions(slices.Collect(maps.Values(deduped))...)
+}
+
+// _worksPerQuery is how many works one GetWorks query loads. Each query costs
+// one token however many works it holds; 8 keeps one response to the size of
+// a batch of 8 GetWork queries.
+const _worksPerQuery = 8
+
+// loadedWork is a work getWorks loaded: what GetWork would have returned.
+type loadedWork struct {
+	bytes    []byte
+	authorID int64
+}
+
+// getWorks loads works the way GetWork does, but 8 to a query (one token per
+// query) instead of a GetWork and a GetEdition request per work. The queries
+// go out together, so the batched client sends them in one request. A search
+// uses it to warm the cache for its hits, so the work lookups a client makes
+// next come from the cache.
+//
+// Works it cannot resolve on its own are left out, and GetWork loads them as
+// before: works Hardcover does not have, works that point at a canonical work,
+// and works without a primary author or whose best edition is not among
+// their editions. The error is the first query that failed; works from the
+// other queries are still returned.
+func (g *HCGetter) getWorks(ctx context.Context, workIDs []int64, saveEditions editionsCallback) (map[int64]loadedWork, error) {
+	chunks := slices.Collect(slices.Chunk(workIDs, _worksPerQuery))
+	resps := make([]*hardcover.GetWorksResponse, len(chunks))
+	errs := make([]error, len(chunks))
+
+	var wg sync.WaitGroup
+	for i, ids := range chunks {
+		wg.Go(func() {
+			resps[i], errs[i] = hardcover.GetWorks(ctx, g.gql, ids)
+		})
+	}
+	wg.Wait()
+
+	out := map[int64]loadedWork{}
+	for i, resp := range resps {
+		if errs[i] != nil || resp == nil {
+			continue
+		}
+		for _, book := range resp.Books {
+			if book.Id == 0 || book.Canonical_id != 0 {
+				continue
+			}
+			editions := make([]hardcover.EditionInfo, 0, len(book.Editions))
+			for _, e := range book.Editions {
+				editions = append(editions, e.EditionInfo)
+			}
+			saveWorkEditions(ctx, book.WorkInfo, editions, saveEditions)
+
+			workBytes, authorID, err := g.workFromEditions(ctx, book.WorkInfo, editions)
+			if err != nil {
+				Log(ctx).Debug("work left for GetWork", "workID", book.Id, "err", err)
+				continue
+			}
+			out[book.Id] = loadedWork{bytes: workBytes, authorID: authorID}
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// workFromEditions returns what GetWork returns for a work whose editions are
+// already loaded: its best edition by its primary author, mapped as GetBook
+// maps it, without a GetEdition request.
+func (g *HCGetter) workFromEditions(ctx context.Context, work hardcover.WorkInfo, editions []hardcover.EditionInfo) ([]byte, int64, error) {
+	author, err := bestAuthor(hardcover.AsContributions(work.Contributions))
+	if err != nil {
+		return nil, 0, err
+	}
+	editionID := bestHardcoverEdition(work.DefaultEditions, author.Id)
+	if editionID == 0 {
+		return nil, 0, errors.New("no best edition")
+	}
+
+	// GetBook would answer from the cache first.
+	if cached, ttl, ok := g.cache.GetWithTTL(ctx, BookKey(editionID)); ok && ttl > 0 && !slices.Equal(cached, _missing) {
+		var w workResource
+		if err := json.Unmarshal(cached, &w); err == nil && len(w.Authors) > 0 {
+			return cached, w.Authors[0].ForeignID, nil
+		}
+	}
+
+	i := slices.IndexFunc(editions, func(e hardcover.EditionInfo) bool { return e.Id == editionID })
+	if i < 0 {
+		return nil, 0, errors.New("best edition not among the work's editions")
+	}
+	workRsc, err := mapHardcoverToWorkResource(ctx, editions[i], work)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(workRsc.Authors) == 0 {
+		return nil, 0, errors.New("missing author")
+	}
+	out, err := json.Marshal(workRsc)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, workRsc.Authors[0].ForeignID, nil
 }
 
 // GetBook looks up a GR book (edition) in Hardcover's mappings.

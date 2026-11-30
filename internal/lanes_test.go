@@ -348,7 +348,8 @@ func TestSearchLoadsHitsInOneRequest(t *testing.T) {
 		"Search &{snow crash}",
 		"GetSearchHits &{[1 2 3 5]}",
 		"GetSearchHits &{[20]}",
-	}, ops, "3 tokens, not 2 per hit")
+		"GetWorks &{[1 20]}",
+	}, ops, "3 tokens, not 2 per hit, and 1 to warm the works that are not cached (see TestSearchWarmsWorks)")
 
 	t.Run("partial", func(t *testing.T) {
 		mu.Lock()

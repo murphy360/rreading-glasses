@@ -426,6 +426,14 @@ func (cm *controllerMetrics) partialSearchInc() {
 	cm.totals.WithLabelValues("search_partial").Inc()
 }
 
+func (cm *controllerMetrics) searchWarmedInc() {
+	cm.totals.WithLabelValues("search_warmed_works").Inc()
+}
+
+func (cm *controllerMetrics) searchWarmFailedInc() {
+	cm.totals.WithLabelValues("search_warm_failed").Inc()
+}
+
 func (cm *controllerMetrics) incompleteRefreshInc() {
 	cm.totals.WithLabelValues("author_refresh_incomplete").Inc()
 }
