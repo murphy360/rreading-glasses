@@ -49,6 +49,31 @@ func TestBudgetReserve(t *testing.T) {
 	b.Observe(1, http.StatusOK, nil)
 }
 
+// TestDefaultReserve checks a search with its warm-up starts at once on a
+// bucket of 30 that background work keeps as low as it may.
+func TestDefaultReserve(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, 6, DefaultReserve(10))
+	assert.Equal(t, 20, DefaultReserve(30))
+	assert.Zero(t, DefaultReserve(0))
+
+	searchCost := 20 // A search, its hits, 2 queries of works and 8 authors.
+	for _, tc := range []struct {
+		reserve int
+		wait    time.Duration
+	}{{5, 15 * time.Second}, {DefaultReserve(30), 0}} {
+		b, _ := newTestBudget(60, 30, 0)
+		b.SetReserve(tc.reserve)
+		bg := context.Background()
+		// Background work takes the bucket down to the reserve.
+		for b.ReadyIn(LaneBackground, 1, 0) == 0 {
+			require.NoError(t, b.Wait(bg, 1))
+			b.Observe(1, http.StatusOK, nil)
+		}
+		assert.Equal(t, tc.wait, b.ReadyIn(LaneInteractive, searchCost, 0), "reserve %d", tc.reserve)
+	}
+}
+
 func TestBudgetBackgroundYieldsToWaitingInteractive(t *testing.T) {
 	t.Parallel()
 

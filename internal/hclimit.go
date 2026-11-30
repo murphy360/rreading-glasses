@@ -143,6 +143,18 @@ func (b *RequestBudget) SetReserve(n int) {
 	b.reserve = max(n, 0)
 }
 
+// DefaultReserve is the reserve for a bucket of the given capacity when none
+// is set: two thirds of it, 6 of the free tier's 10 and 20 of a bucket of 30.
+// A search with its warm-up (see Controller.warmSearch) costs about 2 tokens
+// plus 2 per author and 1 per 8 works, so 15 to 25 for a search by an
+// author's name. With the old 5, background work kept the bucket at 5 and
+// such a search waited for most of its tokens at the refill rate of one a
+// second (murphy360/tome#224). Background work keeps every token of the
+// rate, and loses only burst.
+func DefaultReserve(capacity int) int {
+	return max(capacity, 0) * 2 / 3
+}
+
 // reserveFor returns the tokens a background request of the given cost must
 // leave in the bucket. It must be called with the lock held.
 func (b *RequestBudget) reserveFor(cost int) int {

@@ -47,7 +47,7 @@ type server struct {
 
 	// Searches and lookups a client waits on go ahead of background author
 	// refreshes and denormalization.
-	HardcoverReserve         int           `default:"5" env:"RG_HC_RESERVE" help:"Tokens background work leaves in the bucket, so a search can always start at once (0 for none)."`
+	HardcoverReserve         int           `default:"-1" env:"RG_HC_RESERVE" help:"Tokens background work leaves in the bucket, so a search can always start at once (0 for none, -1 for two thirds of the burst)."`
 	HardcoverInteractiveWait time.Duration `default:"20s" env:"RG_HC_INTERACTIVE_WAIT" help:"Longest a query a client waits on stays queued before the client gets a partial answer or a 503 (0 for no limit)."`
 }
 
@@ -81,7 +81,11 @@ func (s *server) Run() error {
 
 	// Retry 429s and 5XXs, and stay inside the tier's limits.
 	budget := internal.NewRequestBudget(s.HardcoverMinuteLimit, s.HardcoverBurst, s.HardcoverDailyLimit, reg)
-	budget.SetReserve(s.HardcoverReserve)
+	reserve := s.HardcoverReserve
+	if reserve < 0 {
+		reserve = internal.DefaultReserve(budget.Capacity())
+	}
+	budget.SetReserve(reserve)
 	hcClient := &http.Client{Transport: internal.NewRetryTransport(hcTransport, budget, reg)}
 
 	// A batch bigger than the burst size can never be sent without a 429.
