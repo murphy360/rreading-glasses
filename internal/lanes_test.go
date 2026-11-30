@@ -312,6 +312,9 @@ func TestSearchLoadsHitsInOneRequest(t *testing.T) {
 	gql := funcClient(func(req *graphql.Request) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
+		if req.OpName == "GetAuthorEditions" {
+			return `{"authors_by_pk": null}`, nil // The search warms its authors (see TestSearchWarmsWorks).
+		}
 		ops = append(ops, fmt.Sprintf("%s %v", req.OpName, req.Variables))
 		switch req.OpName {
 		case "Search":

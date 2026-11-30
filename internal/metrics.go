@@ -430,6 +430,10 @@ func (cm *controllerMetrics) searchWarmedInc() {
 	cm.totals.WithLabelValues("search_warmed_works").Inc()
 }
 
+func (cm *controllerMetrics) searchWarmedAuthorInc() {
+	cm.totals.WithLabelValues("search_warmed_authors").Inc()
+}
+
 func (cm *controllerMetrics) searchWarmFailedInc() {
 	cm.totals.WithLabelValues("search_warm_failed").Inc()
 }
