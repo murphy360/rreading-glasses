@@ -272,6 +272,16 @@ query GetNarratorEditions(
   }
 }
 
+# GetSearchHits loads search hits in one request, so one token, with just
+# what a search result needs: the best edition and the primary author, worked
+# out the same way GetWork and GetEdition do.
+query GetSearchHits($ids: [Int!]!) {
+  books(where: { id: { _in: $ids } }) {
+    canonical_id
+    ...DefaultEditions
+  }
+}
+
 # GetBooksSeries loads search hits with every series each book is in, for
 # GET /book/series. It stays light: ids, titles, credits and the series rows.
 query GetBooksSeries($ids: [Int!]!) {

@@ -1929,6 +1929,125 @@ func (v *GetRecommendedResponse) GetBooks_trending() GetRecommendedBooks_trendin
 	return v.Books_trending
 }
 
+// GetSearchHitsBooks includes the requested fields of the GraphQL type books.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "books"
+type GetSearchHitsBooks struct {
+	Canonical_id    int64 `json:"canonical_id"`
+	DefaultEditions `json:"-"`
+}
+
+// GetCanonical_id returns GetSearchHitsBooks.Canonical_id, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetCanonical_id() int64 { return v.Canonical_id }
+
+// GetId returns GetSearchHitsBooks.Id, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetId() int64 { return v.DefaultEditions.Id }
+
+// GetContributions returns GetSearchHitsBooks.Contributions, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetContributions() []DefaultEditionsContributions {
+	return v.DefaultEditions.Contributions
+}
+
+// GetDefault_audio_edition returns GetSearchHitsBooks.Default_audio_edition, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetDefault_audio_edition() DefaultEditionsDefault_audio_editionEditions {
+	return v.DefaultEditions.Default_audio_edition
+}
+
+// GetDefault_physical_edition returns GetSearchHitsBooks.Default_physical_edition, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetDefault_physical_edition() DefaultEditionsDefault_physical_editionEditions {
+	return v.DefaultEditions.Default_physical_edition
+}
+
+// GetDefault_cover_edition returns GetSearchHitsBooks.Default_cover_edition, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetDefault_cover_edition() DefaultEditionsDefault_cover_editionEditions {
+	return v.DefaultEditions.Default_cover_edition
+}
+
+// GetDefault_ebook_edition returns GetSearchHitsBooks.Default_ebook_edition, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetDefault_ebook_edition() DefaultEditionsDefault_ebook_editionEditions {
+	return v.DefaultEditions.Default_ebook_edition
+}
+
+// GetFallback returns GetSearchHitsBooks.Fallback, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsBooks) GetFallback() []DefaultEditionsFallbackEditions {
+	return v.DefaultEditions.Fallback
+}
+
+func (v *GetSearchHitsBooks) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*GetSearchHitsBooks
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.GetSearchHitsBooks = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	err = json.Unmarshal(
+		b, &v.DefaultEditions)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type __premarshalGetSearchHitsBooks struct {
+	Canonical_id int64 `json:"canonical_id"`
+
+	Id int64 `json:"id"`
+
+	Contributions []DefaultEditionsContributions `json:"contributions"`
+
+	Default_audio_edition DefaultEditionsDefault_audio_editionEditions `json:"default_audio_edition"`
+
+	Default_physical_edition DefaultEditionsDefault_physical_editionEditions `json:"default_physical_edition"`
+
+	Default_cover_edition DefaultEditionsDefault_cover_editionEditions `json:"default_cover_edition"`
+
+	Default_ebook_edition DefaultEditionsDefault_ebook_editionEditions `json:"default_ebook_edition"`
+
+	Fallback []DefaultEditionsFallbackEditions `json:"fallback"`
+}
+
+func (v *GetSearchHitsBooks) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *GetSearchHitsBooks) __premarshalJSON() (*__premarshalGetSearchHitsBooks, error) {
+	var retval __premarshalGetSearchHitsBooks
+
+	retval.Canonical_id = v.Canonical_id
+	retval.Id = v.DefaultEditions.Id
+	retval.Contributions = v.DefaultEditions.Contributions
+	retval.Default_audio_edition = v.DefaultEditions.Default_audio_edition
+	retval.Default_physical_edition = v.DefaultEditions.Default_physical_edition
+	retval.Default_cover_edition = v.DefaultEditions.Default_cover_edition
+	retval.Default_ebook_edition = v.DefaultEditions.Default_ebook_edition
+	retval.Fallback = v.DefaultEditions.Fallback
+	return &retval, nil
+}
+
+// GetSearchHitsResponse is returned by GetSearchHits on success.
+type GetSearchHitsResponse struct {
+	// An array relationship
+	Books []GetSearchHitsBooks `json:"books"`
+}
+
+// GetBooks returns GetSearchHitsResponse.Books, and is useful for accessing the field via an interface.
+func (v *GetSearchHitsResponse) GetBooks() []GetSearchHitsBooks { return v.Books }
+
 // GetSeriesResponse is returned by GetSeries on success.
 type GetSeriesResponse struct {
 	// fetch data from the table: "series" using primary key columns
@@ -2742,6 +2861,14 @@ func (v *__GetRecommendedInput) GetLimit() int64 { return v.Limit }
 // GetOffset returns __GetRecommendedInput.Offset, and is useful for accessing the field via an interface.
 func (v *__GetRecommendedInput) GetOffset() int64 { return v.Offset }
 
+// __GetSearchHitsInput is used internally by genqlient
+type __GetSearchHitsInput struct {
+	Ids []int64 `json:"ids"`
+}
+
+// GetIds returns __GetSearchHitsInput.Ids, and is useful for accessing the field via an interface.
+func (v *__GetSearchHitsInput) GetIds() []int64 { return v.Ids }
+
 // __GetSeriesInput is used internally by genqlient
 type __GetSeriesInput struct {
 	SeriesID int64 `json:"seriesID"`
@@ -3267,6 +3394,90 @@ func GetRecommended(
 	}
 
 	data_ = &GetRecommendedResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by GetSearchHits.
+const GetSearchHits_Operation = `
+query GetSearchHits ($ids: [Int!]!) {
+	books(where: {id:{_in:$ids}}) {
+		canonical_id
+		... DefaultEditions
+	}
+}
+fragment DefaultEditions on books {
+	id
+	contributions {
+		... Contributions
+	}
+	default_audio_edition {
+		id
+		contributions {
+			... Contributions
+		}
+	}
+	default_physical_edition {
+		id
+		contributions {
+			... Contributions
+		}
+	}
+	default_cover_edition {
+		id
+		contributions {
+			... Contributions
+		}
+	}
+	default_ebook_edition {
+		id
+		contributions {
+			... Contributions
+		}
+	}
+	fallback: editions(order_by: {id:desc}, limit: 1) {
+		id
+	}
+}
+fragment Contributions on contributions {
+	contribution
+	author {
+		... AuthorInfo
+	}
+}
+fragment AuthorInfo on authors {
+	id
+	name
+	slug
+	bio
+	cached_image(path: "url")
+}
+`
+
+// GetSearchHits loads search hits in one request, so one token, with just
+// what a search result needs: the best edition and the primary author, worked
+// out the same way GetWork and GetEdition do.
+func GetSearchHits(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	ids []int64,
+) (data_ *GetSearchHitsResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "GetSearchHits",
+		Query:  GetSearchHits_Operation,
+		Variables: &__GetSearchHitsInput{
+			Ids: ids,
+		},
+	}
+
+	data_ = &GetSearchHitsResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(

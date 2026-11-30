@@ -52,6 +52,9 @@ type cacheMetrics struct {
 type gqlMetrics struct {
 	totals *prometheus.CounterVec
 	gauge  *prometheus.GaugeVec
+
+	laneQueued *prometheus.GaugeVec     // laneQueued is how many queries wait in each lane.
+	laneWait   *prometheus.HistogramVec // laneWait is how long queries waited to be sent, by lane.
 }
 
 type cloudflareMetrics struct {
@@ -180,10 +183,29 @@ func newGQLMetrics(reg *prometheus.Registry) *gqlMetrics {
 		},
 		[]string{"type"},
 	)
+	laneQueued := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: _metricsNamespace,
+			Subsystem: "gql",
+			Name:      "lane_queued",
+			Help:      "Queries waiting to be sent, by lane (interactive or background).",
+		},
+		[]string{"lane"},
+	)
+	laneWait := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Namespace: _metricsNamespace,
+			Subsystem: "gql",
+			Name:      "lane_wait_seconds",
+			Help:      "How long queries waited in the queue before being sent, by lane.",
+			Buckets:   []float64{0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600},
+		},
+		[]string{"lane"},
+	)
 	if reg != nil {
-		reg.MustRegister(totals, gauge)
+		reg.MustRegister(totals, gauge, laneQueued, laneWait)
 	}
-	return &gqlMetrics{totals: totals, gauge: gauge}
+	return &gqlMetrics{totals: totals, gauge: gauge, laneQueued: laneQueued, laneWait: laneWait}
 }
 
 // hcMetrics tracks requests sent to Hardcover and the request budget.
@@ -398,6 +420,10 @@ func (cm *controllerMetrics) refreshWaitingGet() float64 {
 		return 0.0
 	}
 	return m.GetGauge().GetValue()
+}
+
+func (cm *controllerMetrics) partialSearchInc() {
+	cm.totals.WithLabelValues("search_partial").Inc()
 }
 
 func (cm *controllerMetrics) incompleteRefreshInc() {

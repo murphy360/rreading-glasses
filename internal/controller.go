@@ -239,9 +239,13 @@ func (c *Controller) Search(ctx context.Context, query string) ([]SearchResource
 			return results, nil
 		}
 	}
+	// A partial answer (errPartial) still has hits worth returning.
 	results, err := c.getter.Search(ctx, query)
-	if err != nil {
+	if err != nil && !errors.Is(err, errPartial) {
 		return nil, err
+	}
+	if err != nil {
+		c.metrics.partialSearchInc()
 	}
 
 	seenWorks := map[int64]struct{}{}
@@ -258,7 +262,7 @@ func (c *Controller) Search(ctx context.Context, query string) ([]SearchResource
 		seenWorks[r.WorkID] = struct{}{}
 		deduped = append(deduped, r)
 	}
-	return deduped, nil
+	return deduped, err
 }
 
 // Recommendations returns recommended work IDs.
@@ -463,8 +467,9 @@ func (c *Controller) getBook(ctx context.Context, bookID int64) (ttlpair, error)
 	if workID > 0 {
 		// Ensure the edition/book is included with the work, but don't block the response.
 		go func() {
-			// Decouple our context from the request.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			// Decouple our context from the request. No client waits on
+			// this, so it is background work.
+			ctx, cancel := context.WithTimeout(background(context.WithoutCancel(ctx)), time.Minute)
 			defer cancel()
 			if _, _, err := c.GetWork(ctx, workID); err != nil { // Ensure fetched.
 				Log(ctx).Warn("skipping work denorm due to error", "bookID", bookID, "workID", workID, "err", err)
@@ -733,7 +738,7 @@ type refreshAuthor struct {
 }
 
 func (c *Controller) refreshAuthor(ctx context.Context, authorID int64, cachedBytes []byte) {
-	ctx = context.WithValue(ctx, middleware.RequestIDKey, fmt.Sprintf("refresh-author-%d", authorID))
+	ctx = context.WithValue(background(ctx), middleware.RequestIDKey, fmt.Sprintf("refresh-author-%d", authorID))
 
 	defer func() {
 		if r := recover(); r != nil {
