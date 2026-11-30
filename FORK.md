@@ -60,6 +60,8 @@ The fork changes this. The Goodreads build does not use any of it.
 | A batch error that names no query, or a response with no data for a query, fails those queries. Upstream hands them empty data, which looks like "not found" and is cached for a week. | `internal/graphql.go` (`WithStrictErrors`) | always on for Hardcover |
 | An author refresh that found no works, or failed for a reason that may pass (429, 5XX, timeout, a listing page that failed), is not kept as the truth. The cached author is expired and refreshed again on its next request. | `internal/controller.go` (`WithIncompleteAuthorRetry`), one call in `internal/hardcover.go` | always on for Hardcover |
 | A batch timeout of 2 minutes instead of 60 seconds, to leave room for retries | `internal/graphql.go` (`WithTimeout`) | always on for Hardcover |
+| Two lanes: requests a client waits on go ahead of background work, which keeps a reserve of tokens free. See "Interactive lane" below. | `internal/lanes.go`, `internal/graphql.go` (`WithLanes`), `internal/hclimit.go` (`SetReserve`) | `--hardcover-reserve`, `RG_HC_RESERVE` (5); `--hardcover-interactive-wait`, `RG_HC_INTERACTIVE_WAIT` (20s) |
+| A search loads its hits in one request (one token) instead of a work and an edition request per hit (about 31 tokens for 15 hits) | `internal/hardcover.go` (`Search`, query `GetSearchHits`) | always on for Hardcover |
 
 Prometheus metrics on `/metrics`:
 
@@ -76,6 +78,15 @@ Prometheus metrics on `/metrics`:
 - `rg_gql_total{type="batches_split"}`: batches split because they were too big.
 - `rg_controller_total_operations{type="author_refresh_incomplete"}`: author
   refreshes that will be retried.
+- `rg_gql_lane_queued{lane}`: queries waiting to be sent, `interactive` or
+  `background`.
+- `rg_gql_lane_wait_seconds{lane}`: how long queries waited to be sent.
+- `rg_gql_total{type="interactive_wait_exceeded"}`: interactive queries that
+  waited longer than `RG_HC_INTERACTIVE_WAIT`;
+  `rg_gql_total{type="batches_abandoned"}`: batches dropped because every
+  caller had given up.
+- `rg_controller_total_operations{type="search_partial"}`: searches answered
+  with only their cached hits.
 
 The budget's own counts start when the server starts. Hardcover's headers
 fill the gap: the first response after a restart, or after another client of
@@ -86,6 +97,46 @@ Before this (fork PR #4 as first merged) the minute limit counted requests,
 not fields. With batches of 8 that let up to 480 tokens a minute through
 against a refill of 60, and a library rebuild logged about 150 "upstream
 throttled, retrying" lines every 10 minutes.
+
+### Interactive lane
+
+Before this, every query shared one queue. On 2026-11-30, after Bookshelf
+moved to this server, eight author refreshes (whole bibliographies) used every
+token, and a search waited 1m47s behind them, past Bookshelf's and Tome's
+timeouts (murphy360/tome#221).
+
+- **Two lanes.** Every HTTP request a client sends is interactive: `/search`,
+  `/narrator/search`, `/book/series`, and single `/book`, `/work` and `/author`
+  lookups. Work the server does on its own is background: author refreshes,
+  the work and author fetches a book lookup starts, and denormalization. Work
+  with no lane is background.
+- **Interactive first.** The batched client keeps one queue per lane. Each
+  flush sends every batch the bucket has room for, interactive batches first.
+  No background batch goes while an interactive one waits, so a waiting search
+  gets every token as it refills. Background work gets every token interactive
+  work does not use.
+- **Reserve.** Background work leaves `RG_HC_RESERVE` tokens (5) in the
+  bucket, so a search can start at once. The reserve shrinks for a batch too
+  big to fit beside it, so background work never waits forever. It costs
+  background work no rate, only its burst.
+- **Bounded wait.** An interactive query that waits in the queue longer than
+  `RG_HC_INTERACTIVE_WAIT` (20 s) gives up with a 503. A search then answers
+  with its cached hits, as a 200 with `Cache-Control: no-store`; with none it
+  returns the 503. A `/book/bulk` leaves the book out, as it always did for a
+  book that failed. If every query of a batch gave up, the batch is not sent.
+- **Cheaper searches.** A search used to load each hit's work and then its best
+  edition: about 31 tokens for 15 hits, half a minute at one token a second,
+  and the getter cached none of it. It now reads cached works and loads the
+  rest in one `GetSearchHits` request (plus one if a hit points at a canonical
+  work), and works out the best edition and primary author the same way. A
+  cold search costs 2 or 3 tokens.
+
+`TestLanesSearchDuringRefreshes` runs 8 refreshes (3 rounds of 8 queries each)
+against a fake Hardcover with a bucket of 30 that refills at 1 a second. In
+Hardcover time, a cold search took 1m43s with one shared queue and 1.2 s with
+lanes; the refreshes finished in 2m52s (the bucket's floor is 2m44s). The test
+runs 40 times faster than real time; `RG_LANE_REALTIME=1` runs it at the real
+rate.
 
 ### Credit
 

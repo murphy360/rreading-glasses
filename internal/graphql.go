@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Khan/genqlient/graphql"
@@ -40,6 +41,10 @@ type batchedgqlclient struct {
 	strict        bool          // strict fails queries instead of resolving them to empty data. See WithStrictErrors.
 	capacitySplit bool          // capacitySplit splits batches the upstream says are too big. See WithCapacitySplit.
 	pacer         Pacer         // pacer holds batches back until the upstream has room. See WithPacer.
+
+	lanes           bool           // lanes sends interactive queries first. See WithLanes.
+	iqueue          []batchedQuery // iqueue holds interactive batches when lanes are on; queue holds the rest.
+	interactiveWait time.Duration  // interactiveWait bounds how long an interactive query waits to be sent.
 
 	wrapped graphql.Client
 }
@@ -85,6 +90,28 @@ type Pacer interface {
 // the queue, where batches also fill up.
 func WithPacer(p Pacer) BatchOption {
 	return func(c *batchedgqlclient) { c.pacer = p }
+}
+
+// LanePacer says when the upstream has room for a request in a lane, without
+// waiting. [RequestBudget] is one.
+type LanePacer interface {
+	ReadyIn(lane Lane, cost, promised int) time.Duration
+}
+
+// WithLanes keeps interactive queries (see [Lane]) in their own queue, which
+// is always served first: a background batch is only sent while no
+// interactive batch is waiting. If the pacer is a [LanePacer], each flush
+// sends every batch the upstream has room for, interactive ones first, and
+// background batches leave the pacer's reserve.
+//
+// An interactive query that waits longer than wait to be sent fails with a
+// 503, so its caller can give a partial answer instead of timing out. Zero
+// lets it wait. Per-lane queue lengths and waits are reported as metrics.
+func WithLanes(wait time.Duration) BatchOption {
+	return func(c *batchedgqlclient) {
+		c.lanes = true
+		c.interactiveWait = max(wait, 0)
+	}
 }
 
 // NewBatchedGraphQLClient creates a batching GraphQL client. Queries are
@@ -138,6 +165,11 @@ func NewBatchedGraphQLClient(url string, client *http.Client, every time.Duratio
 // can fail without the entire batch failing. The whole batch can still fail in
 // other cases, e.g. 4XX response codes.
 func (c *batchedgqlclient) flush(ctx context.Context) {
+	if c.lanes {
+		c.flushLanes(ctx)
+		return
+	}
+
 	batch, req, ok := c.pop(ctx)
 	if !ok {
 		return
@@ -152,6 +184,95 @@ func (c *batchedgqlclient) flush(ctx context.Context) {
 	// Issue the request in a separate goroutine so we can continue to
 	// accumulate queries without needing to wait for the network call.
 	go c.send(ctx, batch, req)
+}
+
+// flushLanes sends every batch the upstream has room for, interactive batches
+// first. A background batch waits while any interactive batch does. Tokens
+// promised to batches sent in this flush count as taken, since their requests
+// may not have reached the budget yet.
+func (c *batchedgqlclient) flushLanes(ctx context.Context) {
+	promised := 0
+	for {
+		batch, req, ok := c.popReady(ctx, &promised)
+		if !ok {
+			return
+		}
+		go c.send(ctx, batch, req)
+	}
+}
+
+// popReady takes the next batch off the lane queues if the upstream has room
+// for it, and builds its request.
+func (c *batchedgqlclient) popReady(ctx context.Context, promised *int) (batchedQuery, *graphql.Request, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.laneGauges()
+
+	for {
+		q := &c.iqueue
+		if len(*q) == 0 {
+			q = &c.queue
+		}
+		if len(*q) == 0 {
+			return batchedQuery{}, nil, false // Nothing to do yet.
+		}
+		batch := (*q)[0]
+		if batch.abandoned() {
+			// Every caller gave up waiting, so don't spend tokens on it.
+			*q = (*q)[1:]
+			c.metrics.totals.WithLabelValues("batches_abandoned").Inc()
+			continue
+		}
+
+		cost := batch.fields()
+		if p, ok := c.pacer.(LanePacer); ok && p.ReadyIn(batch.lane, cost, *promised) > 0 {
+			return batchedQuery{}, nil, false // No room yet; look again next flush.
+		}
+		*q = (*q)[1:]
+		*promised += cost
+
+		c.metrics.batchesSentInc()
+		c.metrics.queriesSentAdd(int64(len(batch.subscribers)))
+		now := time.Now()
+		for _, sub := range batch.subscribers {
+			c.metrics.laneWait.WithLabelValues(batch.lane.String()).Observe(now.Sub(sub.enqueued).Seconds())
+			sub.markSent()
+		}
+
+		req, err := batch.request()
+		if err != nil {
+			Log(ctx).Error("unable to build query", "err", err)
+			for _, sub := range batch.subscribers {
+				sub.respC <- err
+			}
+			continue
+		}
+		return batch, req, true
+	}
+}
+
+// laneGauges reports how many queries wait in each lane. It must be called
+// with the lock held.
+func (c *batchedgqlclient) laneGauges() {
+	count := func(q []batchedQuery) (n int) {
+		for _, b := range q {
+			n += len(b.subscribers)
+		}
+		return n
+	}
+	c.metrics.laneQueued.WithLabelValues(LaneInteractive.String()).Set(float64(count(c.iqueue)))
+	c.metrics.laneQueued.WithLabelValues(LaneBackground.String()).Set(float64(count(c.queue)))
+	c.metrics.batchesWaitingSet(len(c.iqueue) + len(c.queue))
+}
+
+// abandoned reports whether every caller of the batch gave up waiting.
+func (b batchedQuery) abandoned() bool {
+	for _, sub := range b.subscribers {
+		if !sub.abandoned.Load() {
+			return false
+		}
+	}
+	return len(b.subscribers) > 0
 }
 
 // pop takes the oldest batch off the queue and builds its request.
@@ -209,6 +330,11 @@ func (c *batchedgqlclient) send(ctx context.Context, batch batchedQuery, req *gr
 		Data: &data,
 	}
 
+	if c.lanes {
+		// The budget serves interactive requests first, and keeps its
+		// reserve from background ones.
+		ctx = WithLane(ctx, batch.lane)
+	}
 	reqCtx, cancel := context.WithTimeout(WithRequestCost(ctx, batch.fields()), c.timeout)
 	err := c.wrapped.MakeRequest(reqCtx, req, resp)
 	cancel()
@@ -302,7 +428,7 @@ func (c *batchedgqlclient) split(ctx context.Context, batch batchedQuery, limit 
 	subs := slices.Collect(maps.Values(batch.subscribers))
 	parts := []batchPart{}
 	for chunk := range slices.Chunk(subs, limit) {
-		part := batchedQuery{qb: newQueryBuilder(), subscribers: map[string]*subscription{}}
+		part := batchedQuery{qb: newQueryBuilder(), subscribers: map[string]*subscription{}, lane: batch.lane}
 		for _, sub := range chunk {
 			id, field, err := part.qb.add(sub.query, sub.vars)
 			if err != nil {
@@ -354,8 +480,36 @@ func (c *batchedgqlclient) MakeRequest(
 	req *graphql.Request,
 	resp *graphql.Response,
 ) error {
-	err := <-c.enqueue(ctx, req, resp).respC
-	return err
+	sub := c.enqueue(ctx, req, resp)
+	if !c.lanes || sub.lane != LaneInteractive || c.interactiveWait <= 0 {
+		return <-sub.respC
+	}
+
+	// A client is waiting: bound the time in the queue. Once the query is
+	// sent, the batch timeout bounds the rest.
+	timer := time.NewTimer(c.interactiveWait)
+	defer timer.Stop()
+	select {
+	case err := <-sub.respC:
+		return err
+	case <-sub.sent:
+		return <-sub.respC
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	sub.abandoned.Store(true)
+	select {
+	case <-sub.sent:
+		// Sent as we gave up, so the answer is on its way.
+		return <-sub.respC
+	default:
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.metrics.totals.WithLabelValues("interactive_wait_exceeded").Inc()
+	Log(ctx).Warn("interactive query waited too long in the queue", "wait", c.interactiveWait.String())
+	return errInteractiveWait
 }
 
 // enqueue adds a query to the batch and returns a subscription whose result
@@ -368,40 +522,49 @@ func (c *batchedgqlclient) enqueue(
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	lane := LaneBackground
+	q := &c.queue
+	if c.lanes {
+		lane = laneOf(ctx)
+		if lane == LaneInteractive {
+			q = &c.iqueue
+		}
+		defer c.laneGauges()
+	}
+
 	// Take the youngest batch if it isn't full yet, otherwise start a new batch.
-	if len(c.queue) == 0 || len(c.queue[len(c.queue)-1].subscribers) >= c.batchSize {
-		c.queue = append(c.queue, batchedQuery{
+	if len(*q) == 0 || len((*q)[len(*q)-1].subscribers) >= c.batchSize {
+		*q = append(*q, batchedQuery{
 			qb:          newQueryBuilder(),
 			subscribers: map[string]*subscription{},
+			lane:        lane,
 		})
 	}
-	batch := c.queue[len(c.queue)-1]
+	batch := (*q)[len(*q)-1]
 
 	respC := make(chan error, 1)
-
-	sub := &subscription{
-		ctx:   ctx,
-		resp:  resp,
-		respC: respC,
-	}
 
 	var vars map[string]any
 	out, _ := json.Marshal(req.Variables)
 	_ = sonic.ConfigStd.Unmarshal(out, &vars)
 
+	sub := &subscription{
+		ctx:      ctx,
+		resp:     resp,
+		respC:    respC,
+		query:    req.Query,
+		vars:     vars,
+		lane:     lane,
+		enqueued: time.Now(),
+		sent:     make(chan struct{}),
+	}
+
 	id, field, err := batch.qb.add(req.Query, vars)
 	if err != nil {
 		respC <- err
 	}
-
-	batch.subscribers[id] = &subscription{
-		ctx:   ctx,
-		resp:  resp,
-		respC: respC,
-		field: field,
-		query: req.Query,
-		vars:  vars,
-	}
+	sub.field = field
+	batch.subscribers[id] = sub
 
 	return sub
 }
@@ -418,6 +581,17 @@ type subscription struct {
 	// can be added to a new batch if this one has to be split.
 	query string
 	vars  map[string]any
+
+	lane      Lane          // lane is the caller's lane, with lanes on.
+	enqueued  time.Time     // enqueued is when the query joined the queue.
+	sent      chan struct{} // sent is closed once the query's batch leaves the queue.
+	sentOnce  sync.Once
+	abandoned atomic.Bool // abandoned is set when the caller stopped waiting.
+}
+
+// markSent records that the query's batch left the queue.
+func (s *subscription) markSent() {
+	s.sentOnce.Do(func() { close(s.sent) })
 }
 
 // gqlStatusErr translates errors into meaningful status codes. The client
@@ -451,6 +625,7 @@ type queryBuilder struct {
 type batchedQuery struct {
 	qb          *queryBuilder
 	subscribers map[string]*subscription
+	lane        Lane // lane is the lane of every query in the batch.
 }
 
 // _fragments holds string representations of fragment nodes since they are static.

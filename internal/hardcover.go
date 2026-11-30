@@ -9,7 +9,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Khan/genqlient/graphql"
@@ -32,8 +31,19 @@ func NewHardcoverGetter(cache cache[[]byte], gql graphql.Client) (*HCGetter, err
 	return &HCGetter{cache: cache, gql: gql}, nil
 }
 
-// Search hits the GraphQL endpoint to fetch relevant work IDs and then fetches
-// those in order to return the necessary edition and author IDs to the client.
+// Search hits the GraphQL endpoint to fetch relevant work IDs and then looks
+// up the edition and author IDs the client needs for each.
+//
+// Hits already cached are read from the cache. The rest are loaded in one
+// light request (GetSearchHits), one token for all of them, instead of a work
+// and an edition request per hit: that would be about 31 tokens for 15 hits,
+// half a minute at Hardcover's refill of one a second, and none of it was
+// cached. A hit is resolved the way GetWork and GetEdition resolve it: its
+// canonical work, that work's primary author, and the best edition by that
+// author.
+//
+// If the hits could not be loaded in time (the interactive lane's wait), the
+// cached hits are returned with errPartial, or the error if there are none.
 func (g *HCGetter) Search(ctx context.Context, query string) ([]SearchResource, error) {
 	workIDs := []int64{}
 
@@ -55,47 +65,102 @@ func (g *HCGetter) Search(ctx context.Context, query string) ([]SearchResource, 
 		workIDs = resp.Search.Ids
 	}
 
-	wg := sync.WaitGroup{}
-	mu := sync.Mutex{}
-
-	results := []SearchResource{}
-
-	for _, workID := range workIDs {
-		wg.Go(func() {
-			id := workID
-
-			bytes, _, err := g.GetWork(ctx, id, nil)
-			if err != nil {
-				return
-			}
-
-			var workRsc workResource
-			err = json.Unmarshal(bytes, &workRsc)
-			if err != nil {
-				return
-			}
-
-			if len(workRsc.Authors) == 0 {
-				Log(ctx).Warn("work is missing an author", "workID", id, "err", err)
-				return
-			}
-
-			mu.Lock()
-			defer mu.Unlock()
-
-			results = append(results, SearchResource{
-				BookID: workRsc.BestBookID,
-				WorkID: workRsc.ForeignID,
-				Author: SearchResourceAuthor{
-					ID: workRsc.Authors[0].ForeignID,
-				},
-			})
-		})
+	found := map[int64]SearchResource{}
+	missing := []int64{}
+	for _, workID := range slices.Compact(slices.Clone(workIDs)) {
+		if r, ok := g.cachedSearchHit(ctx, workID); ok {
+			found[workID] = r
+			continue
+		}
+		missing = append(missing, workID)
 	}
 
-	wg.Wait()
+	err := g.loadSearchHits(ctx, missing, found)
 
+	// Keep Hardcover's order.
+	results := []SearchResource{}
+	for _, workID := range workIDs {
+		if r, ok := found[workID]; ok {
+			results = append(results, r)
+			delete(found, workID)
+		}
+	}
+
+	if err != nil {
+		if len(results) == 0 {
+			return nil, fmt.Errorf("loading search hits: %w", err)
+		}
+		Log(ctx).Warn("search hits not loaded, answering with cached hits", "err", err, "cached", len(results), "hits", len(workIDs))
+		return results, errors.Join(errPartial, err)
+	}
 	return results, nil
+}
+
+// cachedSearchHit returns a search result for a cached work.
+func (g *HCGetter) cachedSearchHit(ctx context.Context, workID int64) (SearchResource, bool) {
+	workBytes, ttl, ok := g.cache.GetWithTTL(ctx, WorkKey(workID))
+	if !ok || ttl <= 0 || slices.Equal(workBytes, _missing) {
+		return SearchResource{}, false
+	}
+	var workRsc workResource
+	if err := json.Unmarshal(workBytes, &workRsc); err != nil || len(workRsc.Authors) == 0 || workRsc.BestBookID == 0 {
+		return SearchResource{}, false
+	}
+	return SearchResource{
+		BookID: workRsc.BestBookID,
+		WorkID: workRsc.ForeignID,
+		Author: SearchResourceAuthor{ID: workRsc.Authors[0].ForeignID},
+	}, true
+}
+
+// _maxCanonicalHops bounds how many canonical links a search hit follows.
+const _maxCanonicalHops = 3
+
+// loadSearchHits resolves search hits with one GetSearchHits request, plus one
+// for any hits which point at a canonical work, and adds them to found by
+// their hit ID. Hits Hardcover does not have, or which have no primary author
+// or best edition, are left out, as GetWork and GetEdition would fail them.
+func (g *HCGetter) loadSearchHits(ctx context.Context, hitIDs []int64, found map[int64]SearchResource) error {
+	// pending maps the work to load next to the hits waiting on it.
+	pending := map[int64][]int64{}
+	for _, id := range hitIDs {
+		pending[id] = append(pending[id], id)
+	}
+
+	for hop := 0; len(pending) > 0 && hop <= _maxCanonicalHops; hop++ {
+		ids := slices.Sorted(maps.Keys(pending))
+		resp, err := hardcover.GetSearchHits(ctx, g.gql, ids)
+		if err != nil {
+			return err
+		}
+
+		next := map[int64][]int64{}
+		for _, book := range resp.Books {
+			hits := pending[book.Id]
+			if book.Canonical_id != 0 && book.Canonical_id != book.Id {
+				next[book.Canonical_id] = append(next[book.Canonical_id], hits...)
+				continue
+			}
+			author, err := bestAuthor(hardcover.AsContributions(book.Contributions))
+			if err != nil {
+				Log(ctx).Warn("work is missing an author", "workID", book.Id, "err", err)
+				continue
+			}
+			bookID := bestHardcoverEdition(book.DefaultEditions, author.Id)
+			if bookID == 0 {
+				continue
+			}
+			for _, hit := range hits {
+				found[hit] = SearchResource{
+					BookID: bookID,
+					WorkID: book.Id,
+					Author: SearchResourceAuthor{ID: author.Id},
+				}
+			}
+		}
+		pending = next
+	}
+	return nil
 }
 
 // GetWork returns the canonical edition for a work.

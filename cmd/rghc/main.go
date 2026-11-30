@@ -44,6 +44,11 @@ type server struct {
 	HardcoverMinuteLimit int `default:"60" env:"RG_HC_MINUTE_LIMIT" help:"Tokens a minute Hardcover allows; each query in a batch costs one (0 for no limit)."`
 	HardcoverBurst       int `default:"10" env:"RG_HC_BURST" help:"Most tokens Hardcover lets build up: the burst size of your tier."`
 	HardcoverDailyLimit  int `default:"5000" env:"RG_HC_DAILY_LIMIT" help:"Most requests sent to Hardcover a day (0 for no limit). Requests slow down near it."`
+
+	// Searches and lookups a client waits on go ahead of background author
+	// refreshes and denormalization.
+	HardcoverReserve         int           `default:"5" env:"RG_HC_RESERVE" help:"Tokens background work leaves in the bucket, so a search can always start at once (0 for none)."`
+	HardcoverInteractiveWait time.Duration `default:"20s" env:"RG_HC_INTERACTIVE_WAIT" help:"Longest a query a client waits on stays queued before the client gets a partial answer or a 503 (0 for no limit)."`
 }
 
 func (s *server) Run() error {
@@ -76,6 +81,7 @@ func (s *server) Run() error {
 
 	// Retry 429s and 5XXs, and stay inside the tier's limits.
 	budget := internal.NewRequestBudget(s.HardcoverMinuteLimit, s.HardcoverBurst, s.HardcoverDailyLimit, reg)
+	budget.SetReserve(s.HardcoverReserve)
 	hcClient := &http.Client{Transport: internal.NewRetryTransport(hcTransport, budget, reg)}
 
 	// A batch bigger than the burst size can never be sent without a 429.
@@ -95,6 +101,7 @@ func (s *server) Run() error {
 		internal.WithStrictErrors(),
 		internal.WithCapacitySplit(),
 		internal.WithPacer(budget),
+		internal.WithLanes(s.HardcoverInteractiveWait),
 	)
 	if err != nil {
 		return err

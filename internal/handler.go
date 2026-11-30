@@ -117,7 +117,11 @@ func NewMux(h *Handler, reg *prometheus.Registry) http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 
-	return instrument(reg, server)
+	// Every request a client sends is one it waits on. Work it starts in
+	// the background moves itself to the background lane. This goes outside
+	// instrument, which reads the pattern the mux sets on the request it was
+	// handed.
+	return InteractiveLane(instrument(reg, server))
 }
 
 // search performs a query against the metadata server.
@@ -144,6 +148,14 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 
 	result, err := h.ctrl.Search(ctx, query)
+	if errors.Is(err, errPartial) {
+		// Some hits could not be loaded in time. Answer with the rest,
+		// but don't let anyone cache it as the whole answer.
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(result)
+		return
+	}
 	if err != nil {
 		h.error(w, err)
 		return

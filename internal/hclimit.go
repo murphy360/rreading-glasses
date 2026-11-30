@@ -93,6 +93,9 @@ type RequestBudget struct {
 
 	last time.Time // last is when the most recent request was let through.
 
+	reserve            int // reserve is the tokens background work may not take. See SetReserve.
+	waitingInteractive int // waitingInteractive is how many interactive requests are waiting in Wait.
+
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 
@@ -128,6 +131,45 @@ func (b *RequestBudget) Capacity() int {
 	return int(b.capacity)
 }
 
+// SetReserve keeps n tokens of the bucket for interactive work (see [Lane]):
+// background work waits until the bucket would still hold n tokens after it
+// takes its own, so a search can always start at once. The reserve shrinks
+// for a request too big to fit beside it, so background work never waits
+// forever. It does not lower the rate background work gets: every token
+// interactive work does not use still goes to it.
+func (b *RequestBudget) SetReserve(n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.reserve = max(n, 0)
+}
+
+// reserveFor returns the tokens a background request of the given cost must
+// leave in the bucket. It must be called with the lock held.
+func (b *RequestBudget) reserveFor(cost int) int {
+	if b.capacity <= 0 {
+		return 0
+	}
+	return min(b.reserve, max(int(b.capacity)-cost, 0))
+}
+
+// _interactivePoll is how often background work waiting behind interactive
+// work looks again.
+const _interactivePoll = 100 * time.Millisecond
+
+// ReadyIn returns how long until a request of the given cost in the given
+// lane could be sent, if promised tokens are first taken by requests already
+// on their way. It takes nothing and waits for nothing. Like Ready it ignores
+// the daily limit. Background requests also leave the reserve.
+func (b *RequestBudget) ReadyIn(lane Lane, cost, promised int) time.Duration {
+	cost = b.clampCost(cost)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	b.refill(now)
+	delay, _ := b.delay(now, cost, lane, max(promised, 0), false)
+	return delay
+}
+
 // Wait blocks until a request costing cost tokens may be sent, and then takes
 // the tokens. Every Wait must be followed by one Observe with the same cost
 // once the request has an answer.
@@ -145,17 +187,31 @@ func (b *RequestBudget) Ready(ctx context.Context, cost int) error {
 
 func (b *RequestBudget) wait(ctx context.Context, cost int, take bool) error {
 	cost = b.clampCost(cost)
+	lane := laneOf(ctx)
+	waiting := false // waiting is set while this interactive request is counted in waitingInteractive.
+	defer func() {
+		if waiting {
+			b.mu.Lock()
+			b.waitingInteractive--
+			b.mu.Unlock()
+		}
+	}()
 	for {
 		b.mu.Lock()
 		now := b.now()
 		b.refill(now)
-		delay, reason := b.delay(now, cost, take)
+		delay, reason := b.delay(now, cost, lane, 0, take)
 		if delay <= 0 {
 			if take {
 				b.take(now, cost)
 			}
 			b.mu.Unlock()
 			return nil
+		}
+		if lane == LaneInteractive && !waiting {
+			// Background requests yield to us until we are through.
+			waiting = true
+			b.waitingInteractive++
 		}
 		b.mu.Unlock()
 
@@ -284,10 +340,12 @@ func (b *RequestBudget) refill(now time.Time) {
 	b.updated = now
 }
 
-// delay returns how long to wait before a request of the given cost may be
-// sent, and which limit caused the wait. The daily limit only counts when
-// daily is set. It must be called with the lock held.
-func (b *RequestBudget) delay(now time.Time, cost int, daily bool) (time.Duration, string) {
+// delay returns how long to wait before a request of the given cost in the
+// given lane may be sent, after promised tokens are taken by requests already
+// on their way, and which limit caused the wait. Background requests leave the
+// reserve and yield to interactive requests waiting for tokens. The daily
+// limit only counts when daily is set. It must be called with the lock held.
+func (b *RequestBudget) delay(now time.Time, cost int, lane Lane, promised int, daily bool) (time.Duration, string) {
 	var delay time.Duration
 	reason := ""
 
@@ -295,8 +353,15 @@ func (b *RequestBudget) delay(now time.Time, cost int, daily bool) (time.Duratio
 		delay, reason = d, "retry_after"
 	}
 	if b.capacity > 0 {
+		need := float64(cost + promised)
+		if lane == LaneBackground {
+			need += float64(b.reserveFor(cost))
+			if b.waitingInteractive > 0 && delay < _interactivePoll {
+				delay, reason = _interactivePoll, "interactive"
+			}
+		}
 		// A tiny allowance absorbs float rounding after a timed sleep.
-		if short := float64(cost) - b.tokens; short > 1e-9 {
+		if short := need - b.tokens; short > 1e-9 {
 			d := time.Duration(math.Ceil(short / b.rate * float64(time.Second)))
 			if d > delay {
 				delay, reason = d, "burst"
