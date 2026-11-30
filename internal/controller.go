@@ -262,7 +262,7 @@ func (c *Controller) Search(ctx context.Context, query string) ([]SearchResource
 		seenWorks[r.WorkID] = struct{}{}
 		deduped = append(deduped, r)
 	}
-	c.warmWorks(ctx, deduped)
+	c.warmSearch(ctx, deduped)
 	return deduped, err
 }
 
@@ -579,9 +579,45 @@ type workBatchGetter interface {
 	getWorks(ctx context.Context, workIDs []int64, saveEditions editionsCallback) (map[int64]loadedWork, error)
 }
 
-// _warmTimeout bounds how long a search waits for its hits' works. The
-// search answers either way.
+// _warmTimeout bounds how long a search waits for its hits' works and
+// authors. The search answers either way.
 const _warmTimeout = 15 * time.Second
+
+// warmSearch loads what a client looks up right after a search, before the
+// search answers: each hit's author and each hit's work. Bookshelf asks for
+// every hit's author (GET /author/{id}) and then every hit's work.
+//
+// The authors' loads start first, in the search's lane. Warming a work starts
+// background work that loads the same authors (see storeWork and
+// saveEditions). A lookup that joins a load already in flight waits for it
+// at that load's lane, so a client's /author call that joined a background
+// load waited behind every author refresh in the queue: over a minute on
+// 2026-11-30 (murphy360/tome#224). Started first, the interactive loads are
+// the ones the background work joins.
+func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) {
+	if _, ok := c.getter.(workBatchGetter); !ok || len(results) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, _warmTimeout)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	seen := map[int64]bool{}
+	for _, r := range results {
+		authorID := r.Author.ID
+		if authorID == 0 || seen[authorID] || unknownAuthor(authorID) {
+			continue
+		}
+		seen[authorID] = true
+		wg.Go(func() {
+			if _, _, err := c.GetAuthor(ctx, authorID); err == nil {
+				c.metrics.searchWarmedAuthorInc()
+			}
+		})
+	}
+	c.warmWorks(ctx, results)
+	wg.Wait()
+}
 
 // warmWorks loads the works of search hits which are not cached yet, in as
 // few requests as the getter can, before the search answers. A client such
@@ -614,9 +650,6 @@ func (c *Controller) warmWorks(ctx context.Context, results []SearchResource) {
 	if len(ids) == 0 {
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, _warmTimeout)
-	defer cancel()
 
 	works, err := wg.getWorks(ctx, ids, c.saveEditions)
 	if err != nil {

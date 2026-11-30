@@ -62,7 +62,7 @@ The fork changes this. The Goodreads build does not use any of it.
 | A batch timeout of 2 minutes instead of 60 seconds, to leave room for retries | `internal/graphql.go` (`WithTimeout`) | always on for Hardcover |
 | Two lanes: requests a client waits on go ahead of background work, which keeps a reserve of tokens free. See "Interactive lane" below. | `internal/lanes.go`, `internal/graphql.go` (`WithLanes`), `internal/hclimit.go` (`SetReserve`) | `--hardcover-reserve`, `RG_HC_RESERVE` (5); `--hardcover-interactive-wait`, `RG_HC_INTERACTIVE_WAIT` (20s) |
 | A search loads its hits in one request (one token) instead of a work and an edition request per hit (about 31 tokens for 15 hits) | `internal/hardcover.go` (`Search`, query `GetSearchHits`) | always on for Hardcover |
-| A search warms its hits' works, 8 to a query, before it answers, so the work lookups a client makes next come from the cache. See "Search warms its works" below. | `internal/controller.go` (`warmWorks`), `internal/hardcover.go` (`getWorks`, query `GetWorks`) | always on for Hardcover |
+| A search warms its hits' authors and works (8 works to a query) before it answers, so the lookups a client makes next come from the cache. See "Search warms its works" below. | `internal/controller.go` (`warmSearch`, `warmWorks`), `internal/hardcover.go` (`getWorks`, query `GetWorks`) | always on for Hardcover |
 
 Prometheus metrics on `/metrics`:
 
@@ -89,7 +89,8 @@ Prometheus metrics on `/metrics`:
 - `rg_controller_total_operations{type="search_partial"}`: searches answered
   with only their cached hits.
 - `rg_controller_total_operations{type="search_warmed_works"}`: works a
-  search loaded into the cache; `{type="search_warm_failed"}`: searches whose
+  search loaded into the cache; `{type="search_warmed_authors"}`: authors a
+  search loaded (or found cached); `{type="search_warm_failed"}`: searches whose
   warming failed (their lookups load the works themselves).
 
 The budget's own counts start when the server starts. Hardcover's headers
@@ -159,18 +160,29 @@ batched client's next flush (every second): about 2 s apiece.
   caches it, with the same background edition and author work.
 - **Same lane as the search.** A search a client waits on warms in the
   interactive lane.
+- **Authors first.** Bookshelf also asks for every hit's author
+  (`GET /author/{id}`), before the works. The search loads each hit's author
+  too, and starts those loads before the works, in its own lane. Warming a
+  work starts background work that loads the same authors, and a lookup that
+  joins a load in flight waits at that load's lane. The first deploy warmed
+  only works: Bookshelf's `/author` calls joined the background loads and
+  waited behind the author refreshes the warmed works started, 1 to 1m13s, so
+  lookups took 64 and 84 s. Started first, the interactive loads are the ones
+  the background work joins.
 - **Left for `/work`.** Works that point at a canonical work, works with no
   primary author, and works whose best edition is not among their editions are
   not warmed. Their lookup loads them as before.
 - **Best effort.** Warming waits at most 15 s. If it fails, the search still
   answers, and each lookup loads its own work as before.
-- **Cost.** 15 hits cost 2 tokens instead of 30, and 3 requests (the search,
-  its hits, its works) instead of 32.
+- **Cost.** 15 works cost 2 tokens instead of 30. Each author costs what a
+  `/author` lookup costs (2 tokens), now in the search instead of after it.
 
 `TestSearchWarmsWorks` plays Bookshelf against a fake Hardcover: a search with
-10 hits, then each hit's work. Before, the lookups sent 10 `GetWork` and 10
-`GetEdition` requests; now one request holds two `GetWorks` queries (8 and 2
-works) and every lookup is a cache hit, with the same bodies. On dontpanic
+10 hits, then each hit's author, then each hit's work. Before, the lookups sent
+10 `GetWork` and 10 `GetEdition` requests; now the search sends two `GetWorks`
+queries (8 and 2 works) and the 10 authors, and every lookup is a cache hit,
+with the same bodies. `TestWarmWorksSkipsCachedAndCanonical` checks the
+authors and works load in the search's lane. On dontpanic
 (2026-11-30) a cold Bookshelf book lookup took 27 to 32 s before.
 
 ### Credit

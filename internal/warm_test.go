@@ -162,9 +162,10 @@ func (f *fakeHCWorks) fieldsSent(prefix string) (fields, requests int) {
 // noWorkBatches hides a getter's getWorks, as the code before warming had.
 type noWorkBatches struct{ getter }
 
-// bookshelfLookup does what Bookshelf does for a book lookup: one search, then
-// every hit's work, one after the other. It returns each work's body.
-func bookshelfLookup(t *testing.T, mux http.Handler, term string) map[int64]string {
+// bookshelfLookup does what Bookshelf does for a book lookup: one search,
+// then every hit's author, then every hit's work, one after the other. It
+// calls searched once the search answered, and returns each work's body.
+func bookshelfLookup(t *testing.T, mux http.Handler, term string, searched func()) map[int64]string {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/search?q="+term, nil))
@@ -172,6 +173,14 @@ func bookshelfLookup(t *testing.T, mux http.Handler, term string) map[int64]stri
 	var hits []SearchResource
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &hits))
 	require.NotEmpty(t, hits)
+	searched()
+
+	for _, hit := range hits {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/author/%d", hit.Author.ID), nil))
+		// This fake Hardcover has no authors: a 404, cached.
+		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	}
 
 	works := map[int64]string{}
 	for _, hit := range hits {
@@ -213,13 +222,14 @@ func newWarmTestServer(t *testing.T, fake *fakeHCWorks, warm bool) http.Handler 
 // a GetWork and then a GetEdition request when it looked the work up: 20
 // requests one after the other, each waiting for the batched client's flush
 // (a second on Hardcover). Now the search loads the 10 works in two queries
-// of 8 and 2, sent in one request, and every lookup is a cache hit.
+// of 8 and 2, and the 10 authors, sent together in batches of 8, and every
+// lookup is a cache hit.
 func TestSearchWarmsWorks(t *testing.T) {
 	t.Parallel()
 	hits := []int64{11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
 
 	before := &fakeHCWorks{t: t, hits: hits}
-	want := bookshelfLookup(t, newWarmTestServer(t, before, false), "herbert")
+	want := bookshelfLookup(t, newWarmTestServer(t, before, false), "herbert", func() {})
 	byPK, byPKRequests := before.fieldsSent("books_by_pk")
 	editions, _ := before.fieldsSent("editions_by_pk")
 	assert.Equal(t, 10, byPK, "before: a GetWork per hit")
@@ -227,16 +237,23 @@ func TestSearchWarmsWorks(t *testing.T) {
 	assert.Equal(t, 10, editions, "before: and a GetEdition per hit")
 
 	after := &fakeHCWorks{t: t, hits: hits}
-	got := bookshelfLookup(t, newWarmTestServer(t, after, true), "herbert")
+	authorsBySearch := 0
+	got := bookshelfLookup(t, newWarmTestServer(t, after, true), "herbert", func() {
+		authorsBySearch, _ = after.fieldsSent("authors_by_pk")
+	})
 	assert.Equal(t, want, got, "the same works either way")
+	assert.Equal(t, 10, authorsBySearch, "the search loaded every hit's author")
+	authors, _ := after.fieldsSent("authors_by_pk")
+	assert.Equal(t, 10, authors, "and the author lookups that followed came from the cache")
 
-	works, worksRequests := after.fieldsSent("works")
+	works, _ := after.fieldsSent("works")
 	assert.Equal(t, 2, works, "10 works in 2 queries")
-	assert.Equal(t, 1, worksRequests, "sent together in one request")
 	after.mu.Lock()
-	assert.True(t, slices.ContainsFunc(after.requests, func(r []string) bool {
-		return slices.Contains(r, "works[8]") && slices.Contains(r, "works[2]")
-	}), "8 works to a query: %v", after.requests)
+	sent := slices.Concat(after.requests...)
+	assert.True(t, slices.Contains(sent, "works[8]") && slices.Contains(sent, "works[2]"),
+		"8 works to a query: %v", after.requests)
+	assert.LessOrEqual(t, len(after.requests), 4,
+		"the search, its hits, and its works and authors in batches of 8: %v", after.requests)
 	after.mu.Unlock()
 	byPK, _ = after.fieldsSent("books_by_pk")
 	editions, _ = after.fieldsSent("editions_by_pk")
@@ -247,22 +264,23 @@ func TestSearchWarmsWorks(t *testing.T) {
 		t.Parallel()
 		failing := &fakeHCWorks{t: t, hits: hits}
 		failing.failWorks.Store(true)
-		got := bookshelfLookup(t, newWarmTestServer(t, failing, true), "herbert")
+		got := bookshelfLookup(t, newWarmTestServer(t, failing, true), "herbert", func() {})
 		assert.Equal(t, want, got)
 		byPK, _ := failing.fieldsSent("books_by_pk")
 		assert.Equal(t, 10, byPK, "each lookup loaded its own work")
 	})
 }
 
-// TestWarmWorksSkipsCachedAndCanonical checks which hits are warmed: not the
-// ones already cached, and a work that points at a canonical work is left
-// for GetWork, which follows the link.
+// TestWarmWorksSkipsCachedAndCanonical checks which hits are warmed: every
+// hit's author, and the works not already cached, except a work that points
+// at a canonical work, which is left for GetWork, which follows the link.
 func TestWarmWorksSkipsCachedAndCanonical(t *testing.T) {
 	t.Parallel()
 
 	var mu sync.Mutex
 	asked := [][]int64{}
 	lanes := []Lane{}
+	authors := map[int64]Lane{}
 	gql := ctxFuncClient(func(ctx context.Context, op string, vars any) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -272,6 +290,14 @@ func TestWarmWorksSkipsCachedAndCanonical(t *testing.T) {
 		case "GetSearchHits":
 			return `{"books": [` + searchHitJSON(1, 0, 1001, 101) + `,` + searchHitJSON(2, 0, 1002, 102) + `,` +
 				searchHitJSON(3, 0, 1003, 103) + `]}`, nil
+		case "GetAuthorEditions":
+			b, _ := json.Marshal(vars)
+			var v struct {
+				ID int64 `json:"id"`
+			}
+			_ = json.Unmarshal(b, &v)
+			authors[v.ID] = laneOf(ctx)
+			return `{"authors_by_pk": null}`, nil
 		case "GetWorks":
 			lanes = append(lanes, laneOf(ctx))
 			b, _ := json.Marshal(vars)
@@ -303,6 +329,8 @@ func TestWarmWorksSkipsCachedAndCanonical(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, [][]int64{{2, 3}}, asked, "work 1 was cached")
 	assert.Equal(t, []Lane{LaneInteractive}, lanes, "in the search's lane")
+	assert.Equal(t, map[int64]Lane{101: LaneInteractive, 102: LaneInteractive, 103: LaneInteractive}, authors,
+		"every hit's author, cached work or not, in the search's lane")
 	mu.Unlock()
 
 	_, ttl, ok := cache.GetWithTTL(t.Context(), WorkKey(2))
