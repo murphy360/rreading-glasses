@@ -332,3 +332,16 @@ query GetNarratorCandidates($ids: [Int!]!, $roles: [String!]!, $limit: Int!) {
     }
   }
 }
+
+# GetWorks loads several works with their editions in one query, so one token
+# for all of them instead of a GetWork and a GetEdition per work. A search
+# uses it to warm the cache for its hits (see Controller.Search). It selects
+# what GetWork selects, so a work comes out the same either way.
+query GetWorks($ids: [Int!]!) {
+  books(where: { id: { _in: $ids } }) {
+    ...WorkInfo
+    editions(order_by: { score: desc_nulls_last }) {
+      ...EditionInfo
+    }
+  }
+}

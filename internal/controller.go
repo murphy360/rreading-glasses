@@ -262,6 +262,7 @@ func (c *Controller) Search(ctx context.Context, query string) ([]SearchResource
 		seenWorks[r.WorkID] = struct{}{}
 		deduped = append(deduped, r)
 	}
+	c.warmWorks(ctx, deduped)
 	return deduped, err
 }
 
@@ -518,7 +519,14 @@ func (c *Controller) getWork(ctx context.Context, workID int64) (ttlpair, error)
 		return ttlpair{}, err
 	}
 
-	ttl = fuzz(_workTTL, 1.5)
+	return c.storeWork(ctx, workID, cachedBytes, workBytes, authorID), nil
+}
+
+// storeWork caches a work the getter loaded and ensures its editions and
+// author in the background. cachedBytes is the expired value, if any, which
+// is returned while the refresh completes.
+func (c *Controller) storeWork(ctx context.Context, workID int64, cachedBytes []byte, workBytes []byte, authorID int64) ttlpair {
+	ttl := fuzz(_workTTL, 1.5)
 	c.cache.Set(ctx, WorkKey(workID), workBytes, ttl)
 
 	// Ensuring relationships doesn't block.
@@ -559,10 +567,73 @@ func (c *Controller) getWork(ctx context.Context, workID int64) (ttlpair, error)
 
 	// Return the last cached value to give the refresh time to complete.
 	if len(cachedBytes) > 0 {
-		return ttlpair{bytes: cachedBytes, ttl: ttl}, err
+		return ttlpair{bytes: cachedBytes, ttl: ttl}
 	}
 
-	return ttlpair{bytes: workBytes, ttl: ttl}, err
+	return ttlpair{bytes: workBytes, ttl: ttl}
+}
+
+// workBatchGetter is a getter which can load several works at once. See
+// [HCGetter.getWorks].
+type workBatchGetter interface {
+	getWorks(ctx context.Context, workIDs []int64, saveEditions editionsCallback) (map[int64]loadedWork, error)
+}
+
+// _warmTimeout bounds how long a search waits for its hits' works. The
+// search answers either way.
+const _warmTimeout = 15 * time.Second
+
+// warmWorks loads the works of search hits which are not cached yet, in as
+// few requests as the getter can, before the search answers. A client such
+// as Bookshelf looks up every hit's work right after a search, one at a time:
+// cold, that was about 15 lookups of 2 requests each, about 2 seconds apiece.
+// Warmed, they come from the cache. It runs in the search's lane, so a search
+// a client waits on warms in the interactive lane. A failure only costs the
+// lookups their speed: they load the work themselves, as before.
+func (c *Controller) warmWorks(ctx context.Context, results []SearchResource) {
+	wg, ok := c.getter.(workBatchGetter)
+	if !ok {
+		return
+	}
+
+	ids := []int64{}
+	expired := map[int64][]byte{}
+	for _, r := range results {
+		if r.WorkID == 0 {
+			continue
+		}
+		cached, ttl, ok := c.cache.GetWithTTL(ctx, WorkKey(r.WorkID))
+		if ok && ttl > 0 {
+			continue
+		}
+		if ok && !slices.Equal(cached, _missing) {
+			expired[r.WorkID] = cached
+		}
+		ids = append(ids, r.WorkID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, _warmTimeout)
+	defer cancel()
+
+	works, err := wg.getWorks(ctx, ids, c.saveEditions)
+	if err != nil {
+		c.metrics.searchWarmFailedInc()
+		Log(ctx).Warn("search hits not warmed", "err", err, "warmed", len(works), "hits", len(ids))
+	}
+	for workID, w := range works {
+		// The same key as GetWork, so a lookup that started meanwhile is
+		// either joined or already cached.
+		_, _, _ = c.group.Do(WorkKey(workID), func() (any, error) {
+			if cached, ttl, ok := c.cache.GetWithTTL(ctx, WorkKey(workID)); ok && ttl > 0 && !slices.Equal(cached, _missing) {
+				return ttlpair{bytes: cached, ttl: ttl}, nil
+			}
+			return c.storeWork(ctx, workID, expired[workID], w.bytes, w.authorID), nil
+		})
+		c.metrics.searchWarmedInc()
+	}
 }
 
 func (c *Controller) getSeries(ctx context.Context, seriesID int64) ([]byte, error) {
