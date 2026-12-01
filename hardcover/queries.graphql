@@ -177,12 +177,14 @@ query GetAuthorEditions($id: Int!, $limit: Int!, $offset: Int!) {
   }
 }
 
-# Search finds works for a query. perPage is the most hits it returns
-# (RG_SEARCH_LIMIT); they all load in one GetSearchHits request.
-query Search($query: String!, $perPage: Int!) {
+# Search finds works for a query, one page of perPage hits. Hardcover gives at
+# most 25 a page, so RG_SEARCH_LIMIT above that asks for more pages. All the
+# hits load in one GetSearchHits request.
+query Search($query: String!, $perPage: Int!, $page: Int!) {
   search(
     query: $query
     per_page: $perPage
+    page: $page
     query_type: "book"
     fields: "title,isbns,series_names,author_names,alternative_titles"
     weights: "5,1,3,5,1"
