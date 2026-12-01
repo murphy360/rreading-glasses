@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -353,17 +354,19 @@ func (f ctxFuncClient) MakeRequest(ctx context.Context, req *graphql.Request, re
 
 // TestSearchLeavesOutHitsWhoseAuthorIsLoading checks that a search answers
 // once its authors' wait is over, without the hits whose author is still
-// loading, so a client never asks for one of them (murphy360/tome#226). If no
-// author loaded in time, it answers with every hit.
+// loading or failed to load, so a client never asks for one of them
+// (murphy360/tome#226). If no author loaded in time, it answers with every hit.
 func TestSearchLeavesOutHitsWhoseAuthorIsLoading(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name string
 		slow map[int64]bool
+		fail map[int64]bool
 		want []int64
 	}{
 		{name: "one author slow", slow: map[int64]bool{102: true}, want: []int64{1, 3}},
+		{name: "one author refused", fail: map[int64]bool{102: true}, want: []int64{1, 3}},
 		{name: "every author slow", slow: map[int64]bool{101: true, 102: true}, want: []int64{1, 2, 3}},
 		{name: "none slow", slow: map[int64]bool{}, want: []int64{1, 2, 3}},
 	} {
@@ -386,10 +389,14 @@ func TestSearchLeavesOutHitsWhoseAuthorIsLoading(t *testing.T) {
 						ID int64 `json:"id"`
 					}
 					_ = json.Unmarshal(b, &v)
+					if tc.fail[v.ID] {
+						return "", errors.New("429 Too Many Requests")
+					}
 					if tc.slow[v.ID] {
 						select {
 						case <-release:
 						case <-ctx.Done():
+							return "", ctx.Err()
 						}
 					}
 					return `{"authors_by_pk": null}`, nil
