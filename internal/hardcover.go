@@ -75,11 +75,11 @@ func (g *HCGetter) Search(ctx context.Context, query string) ([]SearchResource, 
 		}
 	} else {
 		// Otherwise do a normal search.
-		resp, err := hardcover.Search(ctx, g.gql, query, g.searchLimit)
+		ids, err := g.searchPages(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("searching: %w", err)
 		}
-		workIDs = resp.Search.Ids
+		workIDs = ids
 	}
 
 	found := map[int64]SearchResource{}
@@ -111,6 +111,56 @@ func (g *HCGetter) Search(ctx context.Context, query string) ([]SearchResource, 
 		return results, errors.Join(errPartial, err)
 	}
 	return results, nil
+}
+
+// _hardcoverSearchPage is the most hits Hardcover's search gives in a page,
+// whatever per_page asks for (seen live 2026-11-30, murphy360/tome#226).
+const _hardcoverSearchPage = 25
+
+// searchPages asks for as many pages as the search limit needs, at once (one
+// token each, sent in one batch), and returns their hits in order, without
+// repeats, up to the limit.
+func (g *HCGetter) searchPages(ctx context.Context, query string) ([]int64, error) {
+	perPage := min(g.searchLimit, _hardcoverSearchPage)
+	pages := int((g.searchLimit + perPage - 1) / perPage)
+
+	found := make([][]int64, pages)
+	errs := make([]error, pages)
+	var wg sync.WaitGroup
+	for i := range pages {
+		wg.Go(func() {
+			resp, err := hardcover.Search(ctx, g.gql, query, perPage, int64(i+1))
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			found[i] = resp.Search.Ids
+		})
+	}
+	wg.Wait()
+
+	// The first page is the search; a later page that failed only costs hits.
+	if errs[0] != nil {
+		return nil, errs[0]
+	}
+	seen := map[int64]bool{}
+	ids := []int64{}
+	for i, page := range found {
+		if errs[i] != nil {
+			Log(ctx).Warn("search page not loaded", "page", i+1, "err", errs[i])
+			break
+		}
+		for _, id := range page {
+			if !seen[id] && int64(len(ids)) < g.searchLimit {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		if int64(len(page)) < perPage {
+			break // the last page
+		}
+	}
+	return ids, nil
 }
 
 // cachedSearchHit returns a search result for a cached work.

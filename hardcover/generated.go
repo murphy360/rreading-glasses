@@ -3278,6 +3278,7 @@ func (v *__GetWorksInput) GetIds() []int64 { return v.Ids }
 type __SearchInput struct {
 	Query   string `json:"query"`
 	PerPage int64  `json:"perPage"`
+	Page    int64  `json:"page"`
 }
 
 // GetQuery returns __SearchInput.Query, and is useful for accessing the field via an interface.
@@ -3285,6 +3286,9 @@ func (v *__SearchInput) GetQuery() string { return v.Query }
 
 // GetPerPage returns __SearchInput.PerPage, and is useful for accessing the field via an interface.
 func (v *__SearchInput) GetPerPage() int64 { return v.PerPage }
+
+// GetPage returns __SearchInput.Page, and is useful for accessing the field via an interface.
+func (v *__SearchInput) GetPage() int64 { return v.Page }
 
 // __SearchNarratorsInput is used internally by genqlient
 type __SearchNarratorsInput struct {
@@ -4236,20 +4240,22 @@ func GetWorks(
 
 // The query executed by Search.
 const Search_Operation = `
-query Search ($query: String!, $perPage: Int!) {
-	search(query: $query, per_page: $perPage, query_type: "book", fields: "title,isbns,series_names,author_names,alternative_titles", weights: "5,1,3,5,1", sort: "ratings_count:desc,_text_match:desc") {
+query Search ($query: String!, $perPage: Int!, $page: Int!) {
+	search(query: $query, per_page: $perPage, page: $page, query_type: "book", fields: "title,isbns,series_names,author_names,alternative_titles", weights: "5,1,3,5,1", sort: "ratings_count:desc,_text_match:desc") {
 		ids
 	}
 }
 `
 
-// Search finds works for a query. perPage is the most hits it returns
-// (RG_SEARCH_LIMIT); they all load in one GetSearchHits request.
+// Search finds works for a query, one page of perPage hits. Hardcover gives at
+// most 25 a page, so RG_SEARCH_LIMIT above that asks for more pages. All the
+// hits load in one GetSearchHits request.
 func Search(
 	ctx_ context.Context,
 	client_ graphql.Client,
 	query string,
 	perPage int64,
+	page int64,
 ) (data_ *SearchResponse, err_ error) {
 	req_ := &graphql.Request{
 		OpName: "Search",
@@ -4257,6 +4263,7 @@ func Search(
 		Variables: &__SearchInput{
 			Query:   query,
 			PerPage: perPage,
+			Page:    page,
 		},
 	}
 

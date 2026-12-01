@@ -99,6 +99,10 @@ type Controller struct {
 	retryAuthors sync.Map
 
 	metrics *controllerMetrics
+
+	// searchAuthorWait is how long a search waits for its hits' authors
+	// (_searchAuthorWait; shorter in tests).
+	searchAuthorWait time.Duration
 }
 
 // ControllerOption configures a Controller.
@@ -201,6 +205,8 @@ func NewController(cache cache[[]byte], getter getter, persister persister, reg 
 
 		denormC:  make(chan edge),
 		refreshC: make(chan refreshAuthor),
+
+		searchAuthorWait: _searchAuthorWait,
 	}
 	if persister != nil {
 		c.persister = persister
@@ -262,8 +268,7 @@ func (c *Controller) Search(ctx context.Context, query string) ([]SearchResource
 		seenWorks[r.WorkID] = struct{}{}
 		deduped = append(deduped, r)
 	}
-	c.warmSearch(ctx, deduped)
-	return deduped, err
+	return c.warmSearch(ctx, deduped), err
 }
 
 // Recommendations returns recommended work IDs.
@@ -579,9 +584,17 @@ type workBatchGetter interface {
 	getWorks(ctx context.Context, workIDs []int64, saveEditions editionsCallback) (map[int64]loadedWork, error)
 }
 
-// _warmTimeout bounds how long a search waits for its hits' works and
-// authors. The search answers either way.
+// _warmTimeout bounds how long a search waits for its hits' works, and how
+// long a hit's author load may run on after the search answered.
 const _warmTimeout = 15 * time.Second
+
+// _searchAuthorWait is how long a search waits for its hits' authors. Hits
+// whose author has not loaded by then are left out of this answer, so the
+// client never asks for an author that is still loading: Bookshelf asks for
+// every hit's author one at a time, and a broad query by many new authors took
+// it over a minute (murphy360/tome#226). Their loads go on, so asking again
+// shows them.
+const _searchAuthorWait = 4 * time.Second
 
 // warmSearch loads what a client looks up right after a search, before the
 // search answers: each hit's author and each hit's work. Bookshelf asks for
@@ -594,14 +607,26 @@ const _warmTimeout = 15 * time.Second
 // load waited behind every author refresh in the queue: over a minute on
 // 2026-11-30 (murphy360/tome#224). Started first, the interactive loads are
 // the ones the background work joins.
-func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) {
+//
+// It returns the hits to answer with: those whose author loaded (or failed)
+// within searchAuthorWait (_searchAuthorWait), or every hit if none did.
+func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) []SearchResource {
 	if _, ok := c.getter.(workBatchGetter); !ok || len(results) == 0 {
-		return
+		return results
 	}
-	ctx, cancel := context.WithTimeout(ctx, _warmTimeout)
+	deadline := time.Now().Add(c.searchAuthorWait)
+	worksCtx, cancel := context.WithTimeout(ctx, _warmTimeout)
 	defer cancel()
 
-	var wg sync.WaitGroup
+	// An author load outlives the search: a lookup that joined it must not see
+	// it cancelled when the search answers. It keeps the search's lane.
+	authorCtx, cancelAuthors := context.WithTimeout(context.WithoutCancel(ctx), _warmTimeout)
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		settled = map[int64]bool{}
+	)
 	seen := map[int64]bool{}
 	for _, r := range results {
 		authorID := r.Author.ID
@@ -610,13 +635,48 @@ func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) {
 		}
 		seen[authorID] = true
 		wg.Go(func() {
-			if _, _, err := c.GetAuthor(ctx, authorID); err == nil {
+			if _, _, err := c.GetAuthor(authorCtx, authorID); err == nil {
 				c.metrics.searchWarmedAuthorInc()
 			}
+			mu.Lock()
+			settled[authorID] = true
+			mu.Unlock()
 		})
 	}
-	c.warmWorks(ctx, results)
-	wg.Wait()
+	allSettled := make(chan struct{})
+	go func() {
+		wg.Wait()
+		cancelAuthors()
+		close(allSettled)
+	}()
+
+	c.warmWorks(worksCtx, results)
+
+	wait := time.NewTimer(time.Until(deadline))
+	defer wait.Stop()
+	select {
+	case <-allSettled:
+		return results
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	kept := []SearchResource{}
+	for _, r := range results {
+		if !seen[r.Author.ID] || settled[r.Author.ID] {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == 0 {
+		return results
+	}
+	if left := len(results) - len(kept); left > 0 {
+		c.metrics.searchHitsDeferredAdd(left)
+		Log(ctx).Info("search answers without hits whose author is still loading", "hits", len(results), "left out", left)
+	}
+	return kept
 }
 
 // warmWorks loads the works of search hits which are not cached yet, in as

@@ -350,3 +350,72 @@ func (f ctxFuncClient) MakeRequest(ctx context.Context, req *graphql.Request, re
 	}
 	return json.Unmarshal([]byte(data), resp.Data)
 }
+
+// TestSearchLeavesOutHitsWhoseAuthorIsLoading checks that a search answers
+// once its authors' wait is over, without the hits whose author is still
+// loading, so a client never asks for one of them (murphy360/tome#226). If no
+// author loaded in time, it answers with every hit.
+func TestSearchLeavesOutHitsWhoseAuthorIsLoading(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		slow map[int64]bool
+		want []int64
+	}{
+		{name: "one author slow", slow: map[int64]bool{102: true}, want: []int64{1, 3}},
+		{name: "every author slow", slow: map[int64]bool{101: true, 102: true}, want: []int64{1, 2, 3}},
+		{name: "none slow", slow: map[int64]bool{}, want: []int64{1, 2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			gql := ctxFuncClient(func(ctx context.Context, op string, vars any) (string, error) {
+				switch op {
+				case "Search":
+					return `{"search": {"ids": [1, 2, 3]}}`, nil
+				case "GetSearchHits":
+					// Hits 1 and 3 are by author 101, hit 2 by author 102.
+					return `{"books": [` + searchHitJSON(1, 0, 1001, 101) + `,` + searchHitJSON(2, 0, 1002, 102) + `,` +
+						searchHitJSON(3, 0, 1003, 101) + `]}`, nil
+				case "GetAuthorEditions":
+					b, _ := json.Marshal(vars)
+					var v struct {
+						ID int64 `json:"id"`
+					}
+					_ = json.Unmarshal(b, &v)
+					if tc.slow[v.ID] {
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+					}
+					return `{"authors_by_pk": null}`, nil
+				case "GetWorks":
+					return `{"books": []}`, nil
+				}
+				return "", fmt.Errorf("unexpected %s", op)
+			})
+
+			cache := newMemoryCache()
+			g, err := NewHardcoverGetter(cache, gql)
+			require.NoError(t, err)
+			ctrl, err := NewController(cache, g, nil, nil)
+			require.NoError(t, err)
+			ctrl.searchAuthorWait = 200 * time.Millisecond
+			go ctrl.Run(t.Context())
+
+			start := time.Now()
+			results, err := ctrl.Search(WithLane(t.Context(), LaneInteractive), "dune")
+			require.NoError(t, err)
+			assert.Less(t, time.Since(start), 5*time.Second, "the search did not wait for the slow author")
+			works := []int64{}
+			for _, r := range results {
+				works = append(works, r.WorkID)
+			}
+			assert.Equal(t, tc.want, works)
+		})
+	}
+}

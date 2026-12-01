@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -340,7 +342,9 @@ func TestSearchLoadsHitsInOneRequest(t *testing.T) {
 		if req.OpName == "GetAuthorEditions" {
 			return `{"authors_by_pk": null}`, nil // The search warms its authors (see TestSearchWarmsWorks).
 		}
-		ops = append(ops, fmt.Sprintf("%s %v", req.OpName, req.Variables))
+		if req.OpName != "Search" {
+			ops = append(ops, fmt.Sprintf("%s %v", req.OpName, req.Variables))
+		}
 		switch req.OpName {
 		case "Search":
 			return `{"search": {"ids": [1, 2, 3, 4, 5]}}`, nil
@@ -373,7 +377,6 @@ func TestSearchLoadsHitsInOneRequest(t *testing.T) {
 		{BookID: 40, WorkID: 4, Author: SearchResourceAuthor{ID: 400}},
 	}, results, "in Hardcover's order, the canonical work for 2, the cached work for 4")
 	assert.Equal(t, []string{
-		"Search &{snow crash 40}",
 		"GetSearchHits &{[1 2 3 5]}",
 		"GetSearchHits &{[20]}",
 		"GetWorks &{[1 20]}",
@@ -410,30 +413,51 @@ func counterValue(t *testing.T, c prometheus.Counter) float64 {
 	return m.GetCounter().GetValue()
 }
 
-// TestSearchLimit checks the page size a search asks Hardcover for: 40 by
-// default, RG_SEARCH_LIMIT when set (murphy360/tome#226).
+// TestSearchLimit checks the pages a search asks Hardcover for: it gives at
+// most 25 hits a page, so the default of 40 takes two pages, cut to 40, and
+// RG_SEARCH_LIMIT changes it (murphy360/tome#226).
 func TestSearchLimit(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name  string
-		limit int
-		want  int64
+		name    string
+		limit   int
+		perPage int64
+		pages   []int64
+		hits    int
 	}{
-		{name: "default", limit: -1, want: DefaultSearchLimit},
-		{name: "set", limit: 25, want: 25},
-		{name: "zero keeps the default", limit: 0, want: DefaultSearchLimit},
+		{name: "default", limit: -1, perPage: 25, pages: []int64{1, 2}, hits: 40},
+		{name: "one page", limit: 25, perPage: 25, pages: []int64{1}, hits: 25},
+		{name: "small", limit: 10, perPage: 10, pages: []int64{1}, hits: 10},
+		{name: "zero keeps the default", limit: 0, perPage: 25, pages: []int64{1, 2}, hits: 40},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var perPage int64
+			var mu sync.Mutex
+			perPage := map[int64]bool{}
+			pages := []int64{}
 			gql := funcClient(func(req *graphql.Request) (string, error) {
 				if req.OpName != "Search" {
-					return "", fmt.Errorf("unexpected %s", req.OpName)
+					return `{"books": []}`, nil
 				}
-				perPage = req.Variables.(interface{ GetPerPage() int64 }).GetPerPage()
-				return `{"search": {"ids": []}}`, nil
+				vars := req.Variables.(interface {
+					GetPerPage() int64
+					GetPage() int64
+				})
+				mu.Lock()
+				perPage[vars.GetPerPage()] = true
+				pages = append(pages, vars.GetPage())
+				mu.Unlock()
+				// A full page of distinct ids, numbered by page; page 2 repeats one.
+				ids := []string{}
+				for n := range vars.GetPerPage() {
+					ids = append(ids, fmt.Sprint((vars.GetPage()-1)*100+n+1))
+				}
+				if vars.GetPage() == 2 {
+					ids[0] = "1"
+				}
+				return `{"search": {"ids": [` + strings.Join(ids, ",") + `]}}`, nil
 			})
 
 			g, err := NewHardcoverGetter(newMemoryCache(), gql)
@@ -442,10 +466,43 @@ func TestSearchLimit(t *testing.T) {
 				g.SetSearchLimit(tc.limit)
 			}
 
-			results, err := g.Search(t.Context(), "warhammer 40,000")
+			ids, err := g.searchPages(t.Context(), "warhammer 40,000")
 			require.NoError(t, err)
-			assert.Empty(t, results)
-			assert.Equal(t, tc.want, perPage)
+			assert.Len(t, ids, tc.hits)
+			assert.Equal(t, int64(1), ids[0])
+			assert.NotContains(t, ids[1:], int64(1), "a repeat on a later page is left out")
+			assert.Equal(t, map[int64]bool{tc.perPage: true}, perPage)
+			slices.Sort(pages)
+			assert.Equal(t, tc.pages, pages)
 		})
 	}
+}
+
+// TestSearchLaterPageFailing keeps the first page's hits when a later page
+// fails, and fails the search when the first page does.
+func TestSearchLaterPageFailing(t *testing.T) {
+	t.Parallel()
+
+	failPage := int64(2)
+	gql := funcClient(func(req *graphql.Request) (string, error) {
+		page := req.Variables.(interface{ GetPage() int64 }).GetPage()
+		if page == failPage {
+			return "", errors.New("page failed")
+		}
+		ids := []string{}
+		for n := range int64(25) {
+			ids = append(ids, fmt.Sprint((page-1)*100+n+1))
+		}
+		return `{"search": {"ids": [` + strings.Join(ids, ",") + `]}}`, nil
+	})
+	g, err := NewHardcoverGetter(newMemoryCache(), gql)
+	require.NoError(t, err)
+
+	ids, err := g.searchPages(t.Context(), "dragon")
+	require.NoError(t, err)
+	assert.Len(t, ids, 25)
+
+	failPage = 1
+	_, err = g.searchPages(t.Context(), "dragon")
+	assert.Error(t, err)
 }
