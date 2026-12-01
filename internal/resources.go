@@ -49,6 +49,11 @@ type AuthorResource struct {
 
 	// New fields.
 	KCA string `json:"KCA"`
+
+	// Fork: the author's other names on Hardcover (pen names, other
+	// spellings). Never null on the Hardcover build, so a client can tell an
+	// empty list from an answer cached before the field existed.
+	AlternateNames []string `json:"AlternateNames"`
 }
 
 type bookResource struct {
@@ -101,7 +106,8 @@ type seriesWorkLinkResource struct {
 type contributorResource struct {
 	ForeignID int64  `json:"ForeignId"`
 	Role      string `json:"Role"`
-	Name      string `json:"Name,omitempty"` // Fork: set on narrators only.
+	Name      string `json:"Name,omitempty"`    // Fork: the person's name.
+	RoleRaw   string `json:"RoleRaw,omitempty"` // Fork: Hardcover's contribution text; Role is normalised.
 }
 
 // SearchResource represents a single search result.

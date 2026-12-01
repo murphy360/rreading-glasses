@@ -14,11 +14,12 @@ import (
 //
 // columns and relationships of "authors"
 type AuthorInfo struct {
-	Id           int64           `json:"id"`
-	Name         string          `json:"name"`
-	Slug         string          `json:"slug"`
-	Bio          string          `json:"bio"`
-	Cached_image json.RawMessage `json:"cached_image"`
+	Id              int64           `json:"id"`
+	Name            string          `json:"name"`
+	Slug            string          `json:"slug"`
+	Bio             string          `json:"bio"`
+	Cached_image    json.RawMessage `json:"cached_image"`
+	Alternate_names json.RawMessage `json:"alternate_names"`
 }
 
 // GetId returns AuthorInfo.Id, and is useful for accessing the field via an interface.
@@ -35,6 +36,9 @@ func (v *AuthorInfo) GetBio() string { return v.Bio }
 
 // GetCached_image returns AuthorInfo.Cached_image, and is useful for accessing the field via an interface.
 func (v *AuthorInfo) GetCached_image() json.RawMessage { return v.Cached_image }
+
+// GetAlternate_names returns AuthorInfo.Alternate_names, and is useful for accessing the field via an interface.
+func (v *AuthorInfo) GetAlternate_names() json.RawMessage { return v.Alternate_names }
 
 // Contributions includes the GraphQL fields of contributions requested by the fragment Contributions.
 // The GraphQL type's documentation follows.
@@ -77,6 +81,11 @@ func (v *ContributionsAuthorAuthors) GetCached_image() json.RawMessage {
 	return v.AuthorInfo.Cached_image
 }
 
+// GetAlternate_names returns ContributionsAuthorAuthors.Alternate_names, and is useful for accessing the field via an interface.
+func (v *ContributionsAuthorAuthors) GetAlternate_names() json.RawMessage {
+	return v.AuthorInfo.Alternate_names
+}
+
 func (v *ContributionsAuthorAuthors) UnmarshalJSON(b []byte) error {
 
 	if string(b) == "null" {
@@ -112,6 +121,8 @@ type __premarshalContributionsAuthorAuthors struct {
 	Bio string `json:"bio"`
 
 	Cached_image json.RawMessage `json:"cached_image"`
+
+	Alternate_names json.RawMessage `json:"alternate_names"`
 }
 
 func (v *ContributionsAuthorAuthors) MarshalJSON() ([]byte, error) {
@@ -130,7 +141,43 @@ func (v *ContributionsAuthorAuthors) __premarshalJSON() (*__premarshalContributi
 	retval.Slug = v.AuthorInfo.Slug
 	retval.Bio = v.AuthorInfo.Bio
 	retval.Cached_image = v.AuthorInfo.Cached_image
+	retval.Alternate_names = v.AuthorInfo.Alternate_names
 	return &retval, nil
+}
+
+// CreditContribution is a book's credit with the person's other names, for
+// GET /book/series.
+type CreditContribution struct {
+	Contribution string `json:"contribution"`
+	// An object relationship
+	Author CreditContributionAuthorAuthors `json:"author"`
+}
+
+// GetContribution returns CreditContribution.Contribution, and is useful for accessing the field via an interface.
+func (v *CreditContribution) GetContribution() string { return v.Contribution }
+
+// GetAuthor returns CreditContribution.Author, and is useful for accessing the field via an interface.
+func (v *CreditContribution) GetAuthor() CreditContributionAuthorAuthors { return v.Author }
+
+// CreditContributionAuthorAuthors includes the requested fields of the GraphQL type authors.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "authors"
+type CreditContributionAuthorAuthors struct {
+	Id              int64           `json:"id"`
+	Name            string          `json:"name"`
+	Alternate_names json.RawMessage `json:"alternate_names"`
+}
+
+// GetId returns CreditContributionAuthorAuthors.Id, and is useful for accessing the field via an interface.
+func (v *CreditContributionAuthorAuthors) GetId() int64 { return v.Id }
+
+// GetName returns CreditContributionAuthorAuthors.Name, and is useful for accessing the field via an interface.
+func (v *CreditContributionAuthorAuthors) GetName() string { return v.Name }
+
+// GetAlternate_names returns CreditContributionAuthorAuthors.Alternate_names, and is useful for accessing the field via an interface.
+func (v *CreditContributionAuthorAuthors) GetAlternate_names() json.RawMessage {
+	return v.Alternate_names
 }
 
 // DefaultEditions includes the GraphQL fields of books requested by the fragment DefaultEditions.
@@ -837,6 +884,11 @@ func (v *GetAuthorEditionsAuthors_by_pkAuthors) GetCached_image() json.RawMessag
 	return v.AuthorInfo.Cached_image
 }
 
+// GetAlternate_names returns GetAuthorEditionsAuthors_by_pkAuthors.Alternate_names, and is useful for accessing the field via an interface.
+func (v *GetAuthorEditionsAuthors_by_pkAuthors) GetAlternate_names() json.RawMessage {
+	return v.AuthorInfo.Alternate_names
+}
+
 func (v *GetAuthorEditionsAuthors_by_pkAuthors) UnmarshalJSON(b []byte) error {
 
 	if string(b) == "null" {
@@ -874,6 +926,8 @@ type __premarshalGetAuthorEditionsAuthors_by_pkAuthors struct {
 	Bio string `json:"bio"`
 
 	Cached_image json.RawMessage `json:"cached_image"`
+
+	Alternate_names json.RawMessage `json:"alternate_names"`
 }
 
 func (v *GetAuthorEditionsAuthors_by_pkAuthors) MarshalJSON() ([]byte, error) {
@@ -893,6 +947,7 @@ func (v *GetAuthorEditionsAuthors_by_pkAuthors) __premarshalJSON() (*__premarsha
 	retval.Slug = v.AuthorInfo.Slug
 	retval.Bio = v.AuthorInfo.Bio
 	retval.Cached_image = v.AuthorInfo.Cached_image
+	retval.Alternate_names = v.AuthorInfo.Alternate_names
 	return &retval, nil
 }
 
@@ -1182,17 +1237,17 @@ func (v *GetBooksSeriesBooksBook_seriesSeries) GetBooks_count() int64 { return v
 //
 // columns and relationships of "contributions"
 type GetBooksSeriesBooksContributions struct {
-	EditionContribution `json:"-"`
+	CreditContribution `json:"-"`
 }
 
 // GetContribution returns GetBooksSeriesBooksContributions.Contribution, and is useful for accessing the field via an interface.
 func (v *GetBooksSeriesBooksContributions) GetContribution() string {
-	return v.EditionContribution.Contribution
+	return v.CreditContribution.Contribution
 }
 
 // GetAuthor returns GetBooksSeriesBooksContributions.Author, and is useful for accessing the field via an interface.
-func (v *GetBooksSeriesBooksContributions) GetAuthor() EditionContributionAuthorAuthors {
-	return v.EditionContribution.Author
+func (v *GetBooksSeriesBooksContributions) GetAuthor() CreditContributionAuthorAuthors {
+	return v.CreditContribution.Author
 }
 
 func (v *GetBooksSeriesBooksContributions) UnmarshalJSON(b []byte) error {
@@ -1213,7 +1268,7 @@ func (v *GetBooksSeriesBooksContributions) UnmarshalJSON(b []byte) error {
 	}
 
 	err = json.Unmarshal(
-		b, &v.EditionContribution)
+		b, &v.CreditContribution)
 	if err != nil {
 		return err
 	}
@@ -1223,7 +1278,7 @@ func (v *GetBooksSeriesBooksContributions) UnmarshalJSON(b []byte) error {
 type __premarshalGetBooksSeriesBooksContributions struct {
 	Contribution string `json:"contribution"`
 
-	Author EditionContributionAuthorAuthors `json:"author"`
+	Author CreditContributionAuthorAuthors `json:"author"`
 }
 
 func (v *GetBooksSeriesBooksContributions) MarshalJSON() ([]byte, error) {
@@ -1237,8 +1292,8 @@ func (v *GetBooksSeriesBooksContributions) MarshalJSON() ([]byte, error) {
 func (v *GetBooksSeriesBooksContributions) __premarshalJSON() (*__premarshalGetBooksSeriesBooksContributions, error) {
 	var retval __premarshalGetBooksSeriesBooksContributions
 
-	retval.Contribution = v.EditionContribution.Contribution
-	retval.Author = v.EditionContribution.Author
+	retval.Contribution = v.CreditContribution.Contribution
+	retval.Author = v.CreditContribution.Author
 	return &retval, nil
 }
 
@@ -3549,6 +3604,7 @@ fragment AuthorInfo on authors {
 	slug
 	bio
 	cached_image(path: "url")
+	alternate_names
 }
 fragment Contributions on contributions {
 	contribution
@@ -3627,7 +3683,7 @@ query GetBooksSeries ($ids: [Int!]!) {
 		id
 		title
 		contributions {
-			... EditionContribution
+			... CreditContribution
 		}
 		book_series {
 			position
@@ -3639,11 +3695,12 @@ query GetBooksSeries ($ids: [Int!]!) {
 		}
 	}
 }
-fragment EditionContribution on contributions {
+fragment CreditContribution on contributions {
 	contribution
 	author {
 		id
 		name
+		alternate_names
 	}
 }
 `
@@ -3788,6 +3845,7 @@ fragment AuthorInfo on authors {
 	slug
 	bio
 	cached_image(path: "url")
+	alternate_names
 }
 `
 
@@ -4033,6 +4091,7 @@ fragment AuthorInfo on authors {
 	slug
 	bio
 	cached_image(path: "url")
+	alternate_names
 }
 `
 
@@ -4295,6 +4354,7 @@ fragment AuthorInfo on authors {
 	slug
 	bio
 	cached_image(path: "url")
+	alternate_names
 }
 `
 
@@ -4471,6 +4531,7 @@ fragment AuthorInfo on authors {
 	slug
 	bio
 	cached_image(path: "url")
+	alternate_names
 }
 `
 

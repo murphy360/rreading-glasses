@@ -68,6 +68,7 @@ fragment AuthorInfo on authors {
   slug
   bio
   cached_image(path: "url")
+  alternate_names
 }
 fragment Contributions on contributions {
   contribution

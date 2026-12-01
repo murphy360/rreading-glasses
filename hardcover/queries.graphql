@@ -111,6 +111,18 @@ fragment AuthorInfo on authors {
   slug
   bio
   cached_image(path: "url")
+  alternate_names
+}
+
+# CreditContribution is a book's credit with the person's other names, for
+# GET /book/series.
+fragment CreditContribution on contributions {
+  contribution
+  author {
+    id
+    name
+    alternate_names
+  }
 }
 
 query GetWork($bookID: Int!) {
@@ -293,7 +305,7 @@ query GetBooksSeries($ids: [Int!]!) {
     id
     title
     contributions {
-      ...EditionContribution
+      ...CreditContribution
     }
     book_series {
       # Null when the book is in the series but not numbered.
