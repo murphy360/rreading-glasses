@@ -49,6 +49,9 @@ type server struct {
 	// refreshes and denormalization.
 	HardcoverReserve         int           `default:"-1" env:"RG_HC_RESERVE" help:"Tokens background work leaves in the bucket, so a search can always start at once (0 for none, -1 for two thirds of the burst)."`
 	HardcoverInteractiveWait time.Duration `default:"20s" env:"RG_HC_INTERACTIVE_WAIT" help:"Longest a query a client waits on stays queued before the client gets a partial answer or a 503 (0 for no limit)."`
+
+	// A search loads all its hits in one request, so the limit costs no tokens.
+	SearchLimit int `default:"40" env:"RG_SEARCH_LIMIT" help:"Most hits a search returns."`
 }
 
 func (s *server) Run() error {
@@ -115,6 +118,7 @@ func (s *server) Run() error {
 	if err != nil {
 		return err
 	}
+	getter.SetSearchLimit(s.SearchLimit)
 
 	persister, err := internal.NewPersister(ctx, cache, s.DSN())
 	if err != nil {

@@ -21,15 +21,31 @@ import (
 // attempts to minimize upstream HEAD requests (to resolve book/work IDs) by
 // relying on HC's raw external data.
 type HCGetter struct {
-	cache cache[[]byte]
-	gql   graphql.Client
+	cache       cache[[]byte]
+	gql         graphql.Client
+	searchLimit int64
 }
 
 var _ getter = (*HCGetter)(nil)
 
+// DefaultSearchLimit is the most hits a search returns unless
+// [HCGetter.SetSearchLimit] says otherwise. A search loads all its hits in one
+// request, so more hits cost no more tokens; a broad query such as a fictional
+// universe needs more than one page of 15.
+const DefaultSearchLimit = 40
+
 // NewHardcoverGetter returns a new Getter backed by Hardcover.
 func NewHardcoverGetter(cache cache[[]byte], gql graphql.Client) (*HCGetter, error) {
-	return &HCGetter{cache: cache, gql: gql}, nil
+	return &HCGetter{cache: cache, gql: gql, searchLimit: DefaultSearchLimit}, nil
+}
+
+// SetSearchLimit sets the most hits a search returns (RG_SEARCH_LIMIT). Zero
+// or less keeps the default.
+func (g *HCGetter) SetSearchLimit(n int) {
+	if n <= 0 {
+		n = DefaultSearchLimit
+	}
+	g.searchLimit = int64(n)
 }
 
 // Search hits the GraphQL endpoint to fetch relevant work IDs and then looks
@@ -59,7 +75,7 @@ func (g *HCGetter) Search(ctx context.Context, query string) ([]SearchResource, 
 		}
 	} else {
 		// Otherwise do a normal search.
-		resp, err := hardcover.Search(ctx, g.gql, query)
+		resp, err := hardcover.Search(ctx, g.gql, query, g.searchLimit)
 		if err != nil {
 			return nil, fmt.Errorf("searching: %w", err)
 		}

@@ -59,7 +59,7 @@ func (g *HCGetter) GetBookSeries(ctx context.Context, title, author string) (*Bo
 		return nil, errors.Join(errBadRequest, errors.New("title missing"))
 	}
 
-	search, err := hardcover.Search(ctx, g.gql, strings.TrimSpace(title+" "+author))
+	search, err := hardcover.Search(ctx, g.gql, strings.TrimSpace(title+" "+author), _bookSeriesCandidates)
 	if err != nil {
 		return nil, fmt.Errorf("searching books: %w", err)
 	}
