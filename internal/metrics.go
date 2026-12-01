@@ -47,6 +47,7 @@ type controllerMetrics struct {
 
 type cacheMetrics struct {
 	totals *prometheus.CounterVec
+	size   *prometheus.GaugeVec // size is the Postgres cache's bytes and entries.
 }
 
 type gqlMetrics struct {
@@ -158,10 +159,28 @@ func newCacheMetrics(reg *prometheus.Registry) *cacheMetrics {
 		},
 		[]string{"type"},
 	)
+	size := prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: _metricsNamespace,
+			Subsystem: "cache",
+			Name:      "size",
+			Help:      "Size of the Postgres cache: stored bytes and entries.",
+		},
+		[]string{"type"},
+	)
 	if reg != nil {
-		reg.MustRegister(totals)
+		reg.MustRegister(totals, size)
 	}
-	return &cacheMetrics{totals: totals}
+	return &cacheMetrics{totals: totals, size: size}
+}
+
+func (cm *cacheMetrics) evictionsAdd(n int) {
+	cm.totals.WithLabelValues("evictions").Add(float64(n))
+}
+
+func (cm *cacheMetrics) sizeSet(sz cacheSize) {
+	cm.size.WithLabelValues("bytes").Set(float64(sz.bytes))
+	cm.size.WithLabelValues("entries").Set(float64(sz.entries))
 }
 
 func newGQLMetrics(reg *prometheus.Registry) *gqlMetrics {
@@ -420,6 +439,24 @@ func (cm *controllerMetrics) refreshWaitingGet() float64 {
 		return 0.0
 	}
 	return m.GetGauge().GetValue()
+}
+
+// cacheLookupInc counts a lookup a client's answer is served from: fresh,
+// stale (served, then refreshed in the background) or miss (loaded now).
+func (cm *controllerMetrics) cacheLookupInc(state cacheState) {
+	cm.totals.WithLabelValues("cache_" + state.String()).Inc()
+}
+
+func (cm *controllerMetrics) revalidationInc(err error) {
+	if err != nil {
+		cm.totals.WithLabelValues("revalidation_failures").Inc()
+		return
+	}
+	cm.totals.WithLabelValues("revalidations").Inc()
+}
+
+func (cm *controllerMetrics) revalidationsWaitingAdd(delta int) {
+	cm.gauge.WithLabelValues("revalidation").Add(float64(delta))
 }
 
 func (cm *controllerMetrics) partialSearchInc() {

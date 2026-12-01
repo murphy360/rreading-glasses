@@ -244,7 +244,7 @@ func (g *GRGetter) GetBook(ctx context.Context, bookID int64, saveEditions editi
 	// edition, then write a cache entry using our edition as a starting point.
 	// The controller will handle denormalizing this to the author.
 	if _, ok := g.cache.Get(ctx, WorkKey(workRsc.ForeignID)); !ok && workRsc.BestBookID == bookID {
-		g.cache.Set(ctx, WorkKey(workRsc.ForeignID), out, _workTTL)
+		g.cache.Set(ctx, WorkKey(workRsc.ForeignID), out, _defaultFresh)
 	}
 
 	// If this is the "best" edition for the work, then also persist the other

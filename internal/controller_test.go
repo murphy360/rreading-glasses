@@ -534,9 +534,9 @@ func TestDenormalizeWorksDuringRefreshKeepsEarlierBatches(t *testing.T) {
 }
 
 func TestFuzz(t *testing.T) {
-	fuzzed := fuzz(_authorTTL, 2)
-	assert.Less(t, fuzzed, _authorTTL*2)
-	assert.Greater(t, fuzzed, _authorTTL)
+	fuzzed := fuzz(_defaultFresh, 2)
+	assert.Less(t, fuzzed, _defaultFresh*2)
+	assert.Greater(t, fuzzed, _defaultFresh)
 }
 
 func waitForDenorm(ctrl *Controller) {

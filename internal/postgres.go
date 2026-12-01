@@ -42,7 +42,7 @@ func newPostgresCache(ctx context.Context, dsn string, reg *prometheus.Registry)
 	if err != nil {
 		return nil, fmt.Errorf("creating db: %w", err)
 	}
-	return &pgcache{db: db, metrics: newDBMetrics(db, reg)}, nil
+	return &pgcache{db: db, metrics: newDBMetrics(db, reg), now: time.Now}, nil
 }
 
 // newDB connects to our DB and applies our schema.
@@ -76,7 +76,25 @@ func newDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 type pgcache struct {
 	db      *pgxpool.Pool
 	metrics *dbMetrics
+
+	// now is the clock; tests replace it.
+	now func() time.Time
+
+	// accessMu guards accessDay, accessed and pendingAccess.
+	accessMu sync.Mutex
+	// accessDay is the day (UTC) accessed covers.
+	accessDay time.Time
+	// accessed holds the keys read today, so each is recorded once a day.
+	accessed map[string]struct{}
+	// pendingAccess holds the keys read today whose last_access is not
+	// written yet. flushAccess writes them in one statement.
+	pendingAccess []string
 }
+
+// _expiredOnPurpose is the expiry Expire writes. GetWithTTL reports an entry
+// expired this way with a negative TTL, so callers load it again at once
+// rather than serving it stale.
+var _expiredOnPurpose = time.UnixMicro(0)
 
 func (pg *pgcache) Get(ctx context.Context, key string) ([]byte, bool) {
 	val, _, ok := pg.GetWithTTL(ctx, key)
@@ -110,9 +128,15 @@ func (pg *pgcache) GetWithTTL(ctx context.Context, key string) ([]byte, time.Dur
 	// Still allocates but simpler than returning the raw buffer for now.
 	uncompressed := bytes.Clone(dbuf.Bytes())
 
-	// Treat expired entries as a miss to force a refresh, but still return
-	// the cached data because it can help speed up the refresh.
-	ttl := time.Until(expires)
+	// An entry past its expiry is stale: its TTL is 0 and it is still
+	// served while it is refreshed in the background (murphy360/tome#231).
+	// An entry expired on purpose (Expire) has a negative TTL: it is loaded
+	// again at once, but the old value is still returned because it can help
+	// the refresh.
+	if !expires.After(_expiredOnPurpose) {
+		return uncompressed, -1, true
+	}
+	ttl := expires.Sub(pg.now())
 	if ttl <= 0 {
 		return uncompressed, 0, true
 	}
@@ -126,7 +150,8 @@ func (pg *pgcache) Set(ctx context.Context, key string, val []byte, ttl time.Dur
 	// the data.
 	ctx = context.WithoutCancel(ctx)
 
-	expires := time.Now().Add(ttl)
+	now := pg.now()
+	expires := now.Add(ttl)
 
 	buf := _buffers.Get()
 	defer buf.Free()
@@ -136,8 +161,9 @@ func (pg *pgcache) Set(ctx context.Context, key string, val []byte, ttl time.Dur
 		Log(ctx).Error("problem compressing value", "err", err, "key", key)
 	}
 	_, err = pg.db.Exec(ctx,
-		`INSERT INTO cache (key, value, expires) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET value = $4, expires = $5;`,
-		key, buf.Bytes(), expires, buf.Bytes(), expires,
+		`INSERT INTO cache (key, value, expires, last_access) VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires = EXCLUDED.expires, last_access = EXCLUDED.last_access;`,
+		key, buf.Bytes(), expires, now,
 	)
 	if err != nil {
 		Log(ctx).Error("problem setting cache", "err", err, "key", key)
@@ -146,7 +172,7 @@ func (pg *pgcache) Set(ctx context.Context, key string, val []byte, ttl time.Dur
 
 // Expire expires a row by setting its ttl to 0. The data is still persisted.
 func (pg *pgcache) Expire(ctx context.Context, key string) error {
-	_, err := pg.db.Exec(ctx, `UPDATE cache SET expires = $1 WHERE key = $2;`, time.UnixMicro(0), key)
+	_, err := pg.db.Exec(ctx, `UPDATE cache SET expires = $1 WHERE key = $2;`, _expiredOnPurpose, key)
 	return err
 }
 

@@ -17,10 +17,6 @@ import (
 )
 
 const (
-	// _seriesBooksTTL is how long a series' books are kept. A new book in a
-	// series can wait a few days to show.
-	_seriesBooksTTL = 3 * 24 * time.Hour
-
 	// _seriesBooksPage is how many books one request asks for. Each page is
 	// one request and one token, so an umbrella of 1,239 books costs 5.
 	_seriesBooksPage = 250
@@ -172,40 +168,40 @@ func (c *Controller) GetSeriesBooks(ctx context.Context, seriesID int64) ([]byte
 
 	key := seriesBooksKey(seriesID)
 	p, err, _ := c.group.Do(key, func() (any, error) {
-		cached, ttl, ok := c.cache.GetWithTTL(ctx, key)
-		if ok && ttl > 0 {
-			if slices.Equal(cached, _missing) {
-				return ttlpair{}, errNotFound
-			}
-			return ttlpair{bytes: cached, ttl: ttl}, nil
-		}
-
-		rsc, err := sg.GetSeriesBooks(ctx, seriesID)
-		if errors.Is(err, errNotFound) {
-			c.cache.Set(ctx, key, _missing, _missingTTL)
-			return ttlpair{}, err
-		}
-		if err != nil {
-			Log(ctx).Warn("problem getting series books", "err", err, "seriesID", seriesID)
-			return ttlpair{}, err
-		}
-
-		out, err := json.Marshal(rsc)
-		if err != nil {
-			return ttlpair{}, err
-		}
-		ttl = fuzz(_seriesBooksTTL, 1.5)
-		c.cache.Set(ctx, key, out, ttl)
-		return ttlpair{bytes: out, ttl: ttl}, nil
+		return c.serveCached(ctx, key, func(ctx context.Context, _ []byte) (ttlpair, error) {
+			return c.loadSeriesBooks(ctx, sg, seriesID)
+		})
 	})
 	pair := p.(ttlpair)
 	return pair.bytes, pair.ttl, err
 }
 
+// loadSeriesBooks looks a series' books up and caches them.
+func (c *Controller) loadSeriesBooks(ctx context.Context, sg seriesBooksGetter, seriesID int64) (ttlpair, error) {
+	key := seriesBooksKey(seriesID)
+	rsc, err := sg.GetSeriesBooks(ctx, seriesID)
+	if errors.Is(err, errNotFound) {
+		c.cache.Set(ctx, key, _missing, c.ttl.missing)
+		return ttlpair{}, err
+	}
+	if err != nil {
+		Log(ctx).Warn("problem getting series books", "err", err, "seriesID", seriesID)
+		return ttlpair{}, err
+	}
+
+	out, err := json.Marshal(rsc)
+	if err != nil {
+		return ttlpair{}, err
+	}
+	ttl := fuzz(c.ttl.seriesBooks, 1.5)
+	c.cache.Set(ctx, key, out, ttl)
+	return ttlpair{bytes: out, ttl: ttl}, nil
+}
+
 // getSeriesBooks handles /series/{seriesID}/books.
 //
 // @summary Every book of a series, in order
-// @description Fork, Hardcover build only. Lists the series' books: numbered ones by position, one per position (the featured one, else the most read), then the unnumbered ones. Each book has its authors, release date, cover and every series it is in. One request to Hardcover per 250 books; kept for about 3 days. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.
+// @description Fork, Hardcover build only. Lists the series' books: numbered ones by position, one per position (the featured one, else the most read), then the unnumbered ones. Each book has its authors, release date, cover and every series it is in. One request to Hardcover per 250 books. Kept indefinitely: after about 7 days (RG_CACHE_FRESH) the cached list is still served and refreshed in the background. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.
 // @success 200 {object} SeriesBooksResource
 // @failure 400
 // @failure 404

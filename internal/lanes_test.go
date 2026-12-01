@@ -506,3 +506,33 @@ func TestSearchLaterPageFailing(t *testing.T) {
 	_, err = g.searchPages(t.Context(), "dragon")
 	assert.Error(t, err)
 }
+
+// TestRequestLane checks that every request is interactive unless it says it
+// is background work, by header or by query parameter (murphy360/tome#231).
+func TestRequestLane(t *testing.T) {
+	t.Parallel()
+	var got Lane
+	h := InteractiveLane(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = laneOf(r.Context())
+	}))
+
+	for _, tt := range []struct {
+		name   string
+		target string
+		header string
+		want   Lane
+	}{
+		{name: "plain", target: "/series/1/books", want: LaneInteractive},
+		{name: "header", target: "/series/1/books", header: "background", want: LaneBackground},
+		{name: "header any case", target: "/series/1/books", header: "Background", want: LaneBackground},
+		{name: "query", target: "/series/1/books?lane=background", want: LaneBackground},
+		{name: "other value", target: "/series/1/books?lane=fast", header: "interactive", want: LaneInteractive},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tt.target, nil)
+		if tt.header != "" {
+			r.Header.Set(LaneHeader, tt.header)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		assert.Equal(t, tt.want, got, tt.name)
+	}
+}

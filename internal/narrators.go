@@ -17,18 +17,9 @@ import (
 	"github.com/blampe/rreading-glasses/hardcover"
 )
 
-var (
-	// _narratorTTL matches authors: new narrated editions (pre-orders too)
-	// show up within a week.
-	_narratorTTL = _authorTTL
-
-	// _narratorSearchTTL matches search.
-	_narratorSearchTTL = _searchTTL
-
-	// errNotImplemented is returned by metadata sources without narrators
-	// (the Goodreads build).
-	errNotImplemented = statusErr(http.StatusNotImplemented)
-)
+// errNotImplemented is returned by metadata sources without narrators (the
+// Goodreads build).
+var errNotImplemented = statusErr(http.StatusNotImplemented)
 
 const (
 	// _narratorPageSize is how many editions one Hardcover request returns.
@@ -402,34 +393,34 @@ func (c *Controller) GetNarrator(ctx context.Context, narratorID int64) ([]byte,
 
 	key := narratorKey(narratorID)
 	p, err, _ := c.group.Do(key, func() (any, error) {
-		cached, ttl, ok := c.cache.GetWithTTL(ctx, key)
-		if ok && ttl > 0 {
-			if slices.Equal(cached, _missing) {
-				return ttlpair{}, errNotFound
-			}
-			return ttlpair{bytes: cached, ttl: ttl}, nil
-		}
-
-		rsc, err := ng.GetNarrator(ctx, narratorID)
-		if errors.Is(err, errNotFound) {
-			c.cache.Set(ctx, key, _missing, _missingTTL)
-			return ttlpair{}, err
-		}
-		if err != nil {
-			Log(ctx).Warn("problem getting narrator", "err", err, "narratorID", narratorID)
-			return ttlpair{}, err
-		}
-
-		out, err := json.Marshal(rsc)
-		if err != nil {
-			return ttlpair{}, err
-		}
-		ttl = fuzz(_narratorTTL, 1.5)
-		c.cache.Set(ctx, key, out, ttl)
-		return ttlpair{bytes: out, ttl: ttl}, nil
+		return c.serveCached(ctx, key, func(ctx context.Context, _ []byte) (ttlpair, error) {
+			return c.loadNarrator(ctx, ng, narratorID)
+		})
 	})
 	pair := p.(ttlpair)
 	return pair.bytes, pair.ttl, err
+}
+
+// loadNarrator loads a narrator and caches it.
+func (c *Controller) loadNarrator(ctx context.Context, ng narratorGetter, narratorID int64) (ttlpair, error) {
+	key := narratorKey(narratorID)
+	rsc, err := ng.GetNarrator(ctx, narratorID)
+	if errors.Is(err, errNotFound) {
+		c.cache.Set(ctx, key, _missing, c.ttl.missing)
+		return ttlpair{}, err
+	}
+	if err != nil {
+		Log(ctx).Warn("problem getting narrator", "err", err, "narratorID", narratorID)
+		return ttlpair{}, err
+	}
+
+	out, err := json.Marshal(rsc)
+	if err != nil {
+		return ttlpair{}, err
+	}
+	ttl := fuzz(c.ttl.narrator, 1.5)
+	c.cache.Set(ctx, key, out, ttl)
+	return ttlpair{bytes: out, ttl: ttl}, nil
 }
 
 // SearchNarrators returns cached narrator candidates for a name or looks
@@ -442,22 +433,20 @@ func (c *Controller) SearchNarrators(ctx context.Context, query string) ([]byte,
 
 	key := narratorSearchKey(query)
 	p, err, _ := c.group.Do(key, func() (any, error) {
-		if cached, ttl, ok := c.cache.GetWithTTL(ctx, key); ok && ttl > 0 {
-			return cached, nil
-		}
-
-		results, err := ng.SearchNarrators(ctx, query)
-		if err != nil {
-			return []byte(nil), err
-		}
-		out, err := json.Marshal(results)
-		if err != nil {
-			return []byte(nil), err
-		}
-		c.cache.Set(ctx, key, out, _narratorSearchTTL)
-		return out, nil
+		return c.serveCached(ctx, key, func(ctx context.Context, _ []byte) (ttlpair, error) {
+			results, err := ng.SearchNarrators(ctx, query)
+			if err != nil {
+				return ttlpair{}, err
+			}
+			out, err := json.Marshal(results)
+			if err != nil {
+				return ttlpair{}, err
+			}
+			c.cache.Set(ctx, key, out, c.ttl.narratorSearch)
+			return ttlpair{bytes: out, ttl: c.ttl.narratorSearch}, nil
+		})
 	})
-	return p.([]byte), err
+	return p.(ttlpair).bytes, err
 }
 
 // getNarratorID handles /narrator/{id}.
@@ -535,7 +524,7 @@ func (h *Handler) searchNarrators(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cacheFor(w, _narratorSearchTTL, true)
+	cacheFor(w, h.ctrl.ttl.narratorSearch, true)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
 }

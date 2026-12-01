@@ -348,7 +348,7 @@
         },
         "/series/{seriesId}/books": {
             "get": {
-                "description": "Fork, Hardcover build only. Lists the series' books: numbered ones by position, one per position (the featured one, else the most read), then the unnumbered ones. Each book has its authors, release date, cover and every series it is in. One request to Hardcover per 250 books; kept for about 3 days. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.",
+                "description": "Fork, Hardcover build only. Lists the series' books: numbered ones by position, one per position (the featured one, else the most read), then the unnumbered ones. Each book has its authors, release date, cover and every series it is in. One request to Hardcover per 250 books. Kept indefinitely: after about 7 days (RG_CACHE_FRESH) the cached list is still served and refreshed in the background. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.",
                 "summary": "Every book of a series, in order",
                 "parameters": [
                     {

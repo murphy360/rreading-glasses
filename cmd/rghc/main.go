@@ -29,6 +29,7 @@ type server struct {
 	cmd.PGConfig
 	cmd.LogConfig
 	cmd.CloudflareConfig
+	cmd.CacheConfig
 
 	Port     int    `default:"8788" env:"PORT" help:"Port to serve traffic on."`
 	Proxy    string `default:"" env:"PROXY" help:"HTTP proxy URL to use for upstream requests."`
@@ -125,10 +126,12 @@ func (s *server) Run() error {
 		return err
 	}
 
-	ctrl, err := internal.NewController(cache, getter, persister, reg, internal.WithIncompleteAuthorRetry())
+	ctrl, err := internal.NewController(cache, getter, persister, reg, append(s.Options(), internal.WithIncompleteAuthorRetry())...)
 	if err != nil {
 		return err
 	}
+	s.Maintain(ctx, cache)
+
 	h := internal.NewHandler(ctrl)
 	mux := internal.NewMux(h, reg)
 

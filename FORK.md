@@ -367,12 +367,88 @@ covers, so a client would need one more lookup per book.
   5. Pages go on until one is shorter than asked. Hardcover's `books_count`
   is no guide: The Horus Heresy counts 93 books but has over 280 rows
   (translations, editions, unnumbered stories). The query starts from `book_series`, so it nests no deeper than the
-  other queries. Answers are kept about 3 days (not found ones like books).
-  `DELETE` refreshes one. 404 for a series with no books, 501 on the Goodreads
+  other queries. Answers are kept indefinitely and refreshed in the
+  background after 7 days (see "Cache: serve stale, refresh in the
+  background"); not found ones are asked again after a day. `DELETE`
+  refreshes one. 404 for a series with no books, 501 on the Goodreads
   build.
 
 It is one new file (`internal/seriesbooks.go`), one query and one route, and
 could be offered upstream on its own. Not offered; the owner decides.
+
+## Cache: serve stale, refresh in the background (both builds)
+
+Owner, 2026-12-01 (murphy360/tome#231): "Why 5 days? Can we cache
+indefinitely and remove older items". Upstream treats an entry past its TTL
+as a miss: the next request waits for Hardcover (or Goodreads) again and
+spends tokens, even when nothing changed. An author past its TTL was loaded
+again in the request, then its whole bibliography in the background.
+
+The fork keeps answers indefinitely:
+
+- **Serve stale.** A cached answer never expires for serving. Past its
+  freshness window it is still served at once (with no `Cache-Control`
+  header, so no one else caches the stale copy), and a refresh is queued.
+- **Refresh in the background lane.** Each stale key is queued once, and up to
+  8 refresh at a time. They run in the background lane (see "Interactive
+  lane"), so they never go ahead of a request a client waits on. The new answer
+  replaces the entry; a stale author's refresh is the usual one (the author,
+  then all its works). A refresh that fails leaves the stale entry served,
+  and that key is not tried again for an hour.
+- **Freshness windows.** One setting, `RG_CACHE_FRESH` (7 days): authors,
+  works, series, series book lists and narrators use it; editions and a book's
+  series four times it (they change least; upstream kept them 28 and 30
+  days); narrator searches a day at most. Each window is spread by up to half
+  again, as before, so refreshes do not bunch.
+- **Exceptions.** Not found answers are kept `RG_CACHE_MISSING_TTL` (1 day,
+  was 7), then asked again in the request: they may be fixed soon. Errors are
+  never cached. An entry expired on purpose (a `DELETE`, or an incomplete
+  author refresh) is loaded again before it is served, as before. In-flight
+  author refreshes (`ra<id>` keys) keep their handling.
+- **Least recently used eviction.** `RG_CACHE_MAX_MB` (2048) caps the
+  Postgres cache. Every hit, from memory or Postgres, notes the key once a day
+  in memory; a minute later one statement writes the new `last_access`
+  column for those keys, skipping rows already marked that day. Every
+  `RG_CACHE_EVICT_EVERY` (1h, and a minute after start) the job adds up every
+  row's stored size (`pg_column_size`, not the table's size on disk, which does
+  not shrink on `DELETE`), and while it is over the cap drops the rows read
+  least recently, down to nine tenths of the cap. It never drops `ra<id>`
+  (refreshes in flight), `z<asin>` or `i<isbn>` keys (lookups that are only
+  learned while loading editions). Dropped keys leave the memory cache too.
+- **Clients can refresh in the background lane.** A request with the header
+  `X-Request-Lane: background`, or the query parameter `lane=background`, runs
+  in the background lane instead of the interactive one. Tome sends it when it
+  refreshes a stale copy it holds itself.
+- **New releases** do not depend on the cache: Tome reads them from the
+  release feed (murphy360/tome#181), so a long-lived cache never hides a new
+  book.
+
+Schema change, through the usual "ensuring DB schema" step at start: `ALTER
+TABLE cache ADD COLUMN IF NOT EXISTS last_access TIMESTAMPTZ NOT NULL DEFAULT
+NOW()` and an index on it. A constant default makes the column instant on a
+live table; existing rows count as read at upgrade time.
+
+The Postgres layer now reports an entry expired with `Expire` with a
+negative TTL, and one past its expiry with 0, so the controller can tell
+them apart (`internal/postgres.go`, `classify` in `internal/revalidate.go`).
+
+Metrics:
+
+- `rg_controller_total_operations{type="cache_fresh"|"cache_stale"|"cache_miss"}`:
+  how the answers clients asked for were found. Hit rate is
+  (fresh + stale) / all three; `cache_stale` counts stale serves.
+- `rg_controller_total_operations{type="revalidations"}` and
+  `{type="revalidation_failures"}`: background refreshes done and failed;
+  `rg_controller_pending_operations{type="revalidation"}`: queued or running.
+- `rg_cache_size{type="bytes"|"entries"}`: the Postgres cache, measured
+  hourly; `rg_cache_total{type="evictions"}`: entries dropped.
+- `rg_cache_total{type="hits"|"misses"}` (upstream) counts every cache read,
+  internal ones too.
+
+Files: `internal/revalidate.go` and `internal/eviction.go` (new),
+`internal/controller.go`, `internal/postgres.go`, `internal/schema.sql`,
+`cmd/root.go` (`CacheConfig`). Tests: `internal/swr_test.go`, with a fake
+clock. Could be offered upstream as one PR; not offered, the owner decides.
 
 ## Where it runs
 

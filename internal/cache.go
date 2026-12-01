@@ -12,6 +12,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+// cache is one layer of the cache.
+//
+// GetWithTTL's TTL says how an entry found may be used (murphy360/tome#231):
+// above zero it is fresh; zero means stale, past its expiry, and it is served
+// while it is refreshed in the background; below zero means it was expired on
+// purpose (Expire) and must be loaded again before it is served.
 type cache[T any] interface {
 	Get(ctx context.Context, key string) (T, bool)                       // bool should be true if data was found.
 	GetWithTTL(ctx context.Context, key string) (T, time.Duration, bool) // bool should be true if data was found.
@@ -30,6 +36,10 @@ type cache[T any] interface {
 type LayeredCache struct {
 	wrapped []cache[[]byte]
 	metrics *cacheMetrics
+
+	// pg is the Postgres layer, if there is one. Every hit is recorded
+	// there, so eviction knows what was read recently.
+	pg *pgcache
 }
 
 var _ cache[[]byte] = (*LayeredCache)(nil)
@@ -55,6 +65,9 @@ func (c *LayeredCache) GetWithTTL(ctx context.Context, key string) ([]byte, time
 		}
 
 		c.metrics.cacheHitInc()
+		if c.pg != nil {
+			c.pg.recordAccess(key)
+		}
 		return val, ttl, true
 	}
 
@@ -120,6 +133,7 @@ func NewCache(ctx context.Context, dsn string, cf *CloudflareCache, reg *prometh
 	c := &LayeredCache{
 		wrapped: []cache[[]byte]{m, pg},
 		metrics: newCacheMetrics(reg),
+		pg:      pg,
 	}
 
 	if cf != nil {
