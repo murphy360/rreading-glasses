@@ -415,6 +415,10 @@ The fork keeps answers indefinitely:
   least recently, down to nine tenths of the cap. It never drops `ra<id>`
   (refreshes in flight), `z<asin>` or `i<isbn>` keys (lookups that are only
   learned while loading editions). Dropped keys leave the memory cache too.
+- **Clients can refresh in the background lane.** A request with the header
+  `X-Request-Lane: background`, or the query parameter `lane=background`, runs
+  in the background lane instead of the interactive one. Tome sends it when it
+  refreshes a stale copy it holds itself.
 - **New releases** do not depend on the cache: Tome reads them from the
   release feed (murphy360/tome#181), so a long-lived cache never hides a new
   book.

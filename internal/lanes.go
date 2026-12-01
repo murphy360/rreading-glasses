@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 )
 
 // Lane says whether a client is waiting on upstream work.
@@ -55,12 +56,23 @@ func background(ctx context.Context) context.Context {
 	return WithLane(ctx, LaneBackground)
 }
 
+// LaneHeader, or the query parameter "lane", set to "background" says a
+// request is background work: a client refreshing an answer it already holds,
+// such as Tome's stale series lists (murphy360/tome#231). It then never goes
+// ahead of requests a client waits on.
+const LaneHeader = "X-Request-Lane"
+
 // InteractiveLane marks every request it serves as interactive: a client is
 // waiting on it. Work the request starts in the background must move itself
-// back to the background lane.
+// back to the background lane. A request that says it is background work (see
+// LaneHeader) stays in the background lane.
 func InteractiveLane(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(WithLane(r.Context(), LaneInteractive)))
+		lane := LaneInteractive
+		if strings.EqualFold(r.Header.Get(LaneHeader), "background") || r.URL.Query().Get("lane") == "background" {
+			lane = LaneBackground
+		}
+		next.ServeHTTP(w, r.WithContext(WithLane(r.Context(), lane)))
 	})
 }
 
