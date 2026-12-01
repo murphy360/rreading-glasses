@@ -63,14 +63,15 @@ var _ seriesBooksGetter = (*HCGetter)(nil)
 // GetSeriesBooks lists a series' books in order: numbered books by position,
 // one per position (the featured one, else the most read), then the
 // unnumbered ones, most read first. One request per page of
-// [_seriesBooksPage] books, and one more when Hardcover's count holds books
-// the pages leave out. A series with no books is not found.
+// [_seriesBooksPage] rows. A series with no books is not found.
 func (g *HCGetter) GetSeriesBooks(ctx context.Context, seriesID int64) (*SeriesBooksResource, error) {
 	rsc := &SeriesBooksResource{ForeignID: seriesID, Books: []SeriesBookResource{}}
 	positions := map[float32]bool{}
 	books := map[int64]bool{}
-	// Pages go on until one is empty or Hardcover's count is reached. A page
-	// shorter than asked is not taken as the last: Hardcover may cap a page.
+	// Pages go on until one is shorter than asked. Hardcover's books_count is
+	// no guide: The Horus Heresy counts 93 books but has over 280 rows, with
+	// translations, editions and unnumbered stories. Hardcover answered 1,000
+	// rows to one request, so a full page is not capped below 250.
 	for offset := int64(0); offset < _seriesBooksMax; {
 		resp, err := hardcover.GetSeriesBooks(ctx, g.gql, seriesID, _seriesBooksPage, offset)
 		if err != nil {
@@ -96,7 +97,7 @@ func (g *HCGetter) GetSeriesBooks(ctx context.Context, seriesID int64) (*SeriesB
 			}
 		}
 		offset += int64(len(resp.Book_series))
-		if len(resp.Book_series) == 0 || (rsc.BooksCount > 0 && offset >= rsc.BooksCount) {
+		if len(resp.Book_series) < _seriesBooksPage {
 			break
 		}
 	}
