@@ -112,6 +112,10 @@ func TestBookSeries(t *testing.T) {
 	// Every series comes back once, unnumbered ones with a null position.
 	assert.JSONEq(t, `{
 	  "ForeignId": 7001, "Title": "Horus Rising", "Authors": ["Dan Abnett", "Test Reader"],
+	  "Contributors": [
+	    {"ForeignId": 80, "Name": "Dan Abnett", "Role": "Author"},
+	    {"ForeignId": 90, "Name": "Test Reader", "Role": "Narrator", "RoleRaw": "Narrator"}
+	  ],
 	  "Series": [
 	    {"ForeignId": 501, "Name": "Warhammer 40,000", "Position": null, "BooksCount": 1239},
 	    {"ForeignId": 502, "Name": "Der große Bruderkrieg", "Position": 1, "BooksCount": 13},

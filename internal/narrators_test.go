@@ -191,20 +191,22 @@ func TestEditionNarrators(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &work))
 	require.Len(t, work.Books, 1)
 
-	// The primary author stays first and unchanged, so Bookshelf (which reads
-	// Contributors.First()) still sees the author. Narrators follow, once
-	// each, with "reading" and "author/narrator" included and others skipped.
+	// The primary author stays first, so Bookshelf (which reads
+	// Contributors.First().ForeignId) still sees the author. Narrators follow,
+	// once each, with "reading" and "author/narrator" included. Every other
+	// credit comes after them (credits.go).
 	assert.Equal(t, []contributorResource{
-		{ForeignID: 2001, Role: "Author"},
-		{ForeignID: 1001, Role: "Narrator", Name: "Ray Porter"},
-		{ForeignID: 2001, Role: "Narrator", Name: "Andy Weir"},
+		{ForeignID: 2001, Role: "Author", Name: "Andy Weir"},
+		{ForeignID: 1001, Role: "Narrator", Name: "Ray Porter", RoleRaw: "Narrator"},
+		{ForeignID: 2001, Role: "Narrator", Name: "Andy Weir", RoleRaw: "Author/Narrator"},
+		{ForeignID: 4001, Role: "Translator", Name: "Someone Else", RoleRaw: "Translator"},
 	}, work.Books[0].Contributors)
 	assert.Equal(t, int64(2001), work.Authors[0].ForeignID)
 
-	// The author contributor serializes exactly as before.
+	// The author contributor keeps its id and role where Bookshelf reads them.
 	raw, err := json.Marshal(work.Books[0].Contributors[0])
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"ForeignId": 2001, "Role": "Author"}`, string(raw))
+	assert.JSONEq(t, `{"ForeignId": 2001, "Role": "Author", "Name": "Andy Weir"}`, string(raw))
 }
 
 func TestIsNarratorRole(t *testing.T) {
@@ -438,7 +440,7 @@ func TestNarratorsBatched(t *testing.T) {
 		if assert.NoError(t, err) {
 			var work workResource
 			require.NoError(t, json.Unmarshal(out, &work))
-			assert.Len(t, work.Books[0].Contributors, 3)
+			assert.Len(t, work.Books[0].Contributors, 4)
 		}
 	})
 	wg.Wait()

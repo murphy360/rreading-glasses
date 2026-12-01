@@ -28,6 +28,8 @@ type BookSeriesResource struct {
 	Title     string                    `json:"Title"`
 	Authors   []string                  `json:"Authors"`
 	Series    []BookSeriesEntryResource `json:"Series"`
+	// Fork: every credit, with a normalised role (credits.go).
+	Contributors []BookCreditResource `json:"Contributors"`
 }
 
 // BookSeriesEntryResource is one series a book is in.
@@ -92,6 +94,8 @@ func (g *HCGetter) GetBookSeries(ctx context.Context, title, author string) (*Bo
 		Title:     best.Title,
 		Authors:   []string{},
 		Series:    []BookSeriesEntryResource{},
+
+		Contributors: bookCredits(best.Contributions),
 	}
 	for _, c := range best.Contributions {
 		if c.Author.Name == "" || slices.Contains(rsc.Authors, c.Author.Name) {

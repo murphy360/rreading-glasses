@@ -20,6 +20,7 @@ Fork of [blampe/rreading-glasses](https://github.com/blampe/rreading-glasses). P
 | Narrator endpoints `/narrator/{id}`, `/narrator/search` | (#3, #6) | none | none | none | local | upstream has an equivalent |
 | Ambiguous narrator roles only on audio editions | `feat/reader-audio-only` (#9) | none | none | none | local | goes with narrators |
 | Free-tier limits: batch size, 429 retry, daily cap, capacity split, strict batch errors, failed author lists retried | `feat/hardcover-free-tier` (#4) | #595 | #596 by bmbarnett covers batch size and retry | none | carried | upstream merges #596 or equivalent; then offer the extras one at a time |
+| Every credit on editions with a normalised role, authors' alternate names, credits on `GET /book/series` (Hardcover) | `feat/all-credits` | none | none | none | local | upstream keeps every credit; goes with narrators |
 | Every series of a book, `GET /book/series` (Hardcover) | `feat/book-series-all` | none | none | none | local | upstream has an equivalent |
 | Every book of a series in order, `GET /series/{id}/books` (Hardcover) | `feat/series-books` | none | none | none | local | upstream has an equivalent |
 | Interactive lane: searches and lookups ahead of background refreshes, a token reserve, a bounded wait, one-request search hits (Hardcover) | `feat/interactive-lane` | none | none | none | local | upstream has an equivalent; offer after the free-tier PRs |

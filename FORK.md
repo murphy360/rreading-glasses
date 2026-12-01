@@ -229,7 +229,8 @@ What differs:
 
 - **Editions list their narrators.** Each edition's `Contributors` keeps the
   primary author first, as before (`{"ForeignId": ..., "Role": "Author"}`).
-  After it come the narrators: `{"ForeignId": <Hardcover author id>, "Role":
+  After it come the narrators (and then every other credit, see "Every
+  credit"): `{"ForeignId": <Hardcover author id>, "Role":
   "Narrator", "Name": "..."}`, once each. An author who narrates is listed
   twice: as Author and as Narrator.
 - **Which credits count.** "Narrator" and "Author/Narrator" always count.
@@ -297,6 +298,56 @@ It is written to stand alone: one new file (`internal/narrators.go`), new
 queries, two routes, and the contributor change in `hardcover.go`. Upstream
 could take the contributor change on its own first, since it is invisible to
 existing clients. Not offered yet; the owner decides.
+
+## Every credit (Hardcover build)
+
+Upstream keeps only the primary author. Hardcover's edition query already
+fetches every contribution, so the rest were thrown away at no saving
+(murphy360/tome#167): co-authors, translators, editors, adaptations, a
+foreword. The Goodreads build is unchanged.
+
+- **Editions list every credit.** Each edition's `Contributors` keeps the
+  primary author first, as before, now with its `Name`. The narrators follow
+  (see "Narrators"). Then every other credit, in Hardcover's order: the
+  work's credits, then the edition's. Each has `ForeignId` (a Hardcover
+  author id), `Name`, a normalised `Role`, and `RoleRaw`, Hardcover's text as
+  given. A person is listed once per role.
+- **Roles.** Hardcover's role is free text in many languages, with typos.
+  `internal/credits.go` maps it to one of these. A whole-text table is tried
+  first, then words inside the text, in this order; the first match wins.
+  Unknown text is `Other`, with `RoleRaw` kept.
+
+  | Role | Examples of Hardcover's text |
+  | --- | --- |
+  | `Author` | none, "Author", "Writer", "Autor", "Auteur", "Autore" (the primary author only) |
+  | `Co-author` | any author text on someone other than the primary author; "Co-author", "c0-author", "With" |
+  | `Narrator` | "Narrator", "Author/Narrator"; "Reader", "Reading", "Narration" on audio editions only |
+  | `Translator` | "Translator", "Übersetzer", "Traductor", "Traduction", "Tłumacz" |
+  | `Editor` | "Editor", "Edited by", "Herausgeber", "Writer, editor", "Compiler" |
+  | `Illustrator` | "Illustrator", "Ilustrador", "Cover Art", "Artist", "Colorist" |
+  | `Adapter` | "Adaptation: Audio", "Adaptation: Dramatization" (full cast) |
+  | `Foreword` | "Foreword", "Introduction", "Preface", "Afterword", "Vorwort" |
+  | `Other` | "Contributor", "Pseudonym", "Reader" on a print book, anything else |
+
+- **Bookshelf is unchanged.** It reads only `Contributors.First().ForeignId`
+  (`BookInfoProxy.cs`), so a co-written book stays one book under one author.
+  Co-authors must never become Bookshelf authors: the book would turn into
+  two, could be grabbed twice, and monitoring would change.
+- **Authors carry their other names.** Hardcover's `alternate_names` (pen
+  names, other spellings) is on every author, as `AlternateNames` on
+  `/author/{id}` and in each work's authors. It is a list, never null on this
+  build, so a client can tell "none" from an answer cached before this field
+  existed (the key is missing there).
+- **`GET /book/series` lists the credits too**, as `Contributors`: the first
+  writer is `Author`, later writers `Co-author`, each credit with `Role`,
+  `RoleRaw` and the person's `AlternateNames`. A work has no format, so only
+  plain narrator roles count there. Tome reads a library book's credits from
+  it.
+- **No extra requests.** The fields come in the queries already sent
+  (`TestEditionCreditsNoExtraRequests`).
+
+Tests: `internal/credits_test.go` (co-authors, a translator, an unknown
+role, roles in other languages, "Reader" on print, the book series credits).
 
 ## Every series of a book (Hardcover build)
 

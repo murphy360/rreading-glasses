@@ -534,6 +534,8 @@ func mapHardcoverToWorkResource(ctx context.Context, edition hardcover.EditionIn
 		ImageURL:    strings.ReplaceAll(string(author.Cached_image), `"`, ``),
 		Description: authorDescription,
 		Series:      series, // TODO:: Doesn't fully work yet #17.
+
+		AlternateNames: alternateNames(author.Alternate_names),
 	}
 
 	workTitle := work.Title
@@ -564,11 +566,9 @@ func mapHardcoverToWorkResource(ctx context.Context, edition hardcover.EditionIn
 	}
 
 	// The primary author stays first: clients (and saveEditions) read the
-	// first contributor as the author. Narrators follow it.
-	bookRsc.Contributors = append(
-		[]contributorResource{{ForeignID: author.Id, Role: "Author"}},
-		hardcoverNarrators(edition.Contributions, edition.Reading_format_id, edition.Edition_format)...,
-	)
+	// first contributor as the author. Narrators follow it, then every other
+	// credit (credits.go).
+	bookRsc.Contributors = hardcoverCredits(author, workCredits(hardcover.AsContributions(work.Contributions)), edition.Contributions, edition.Reading_format_id, edition.Edition_format)
 	authorRsc.Works = []workResource{workRsc}
 	workRsc.Authors = []AuthorResource{authorRsc}
 	workRsc.Books = []bookResource{bookRsc} // TODO: Add best book here as well?
