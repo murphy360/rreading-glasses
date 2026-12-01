@@ -584,16 +584,14 @@ type workBatchGetter interface {
 	getWorks(ctx context.Context, workIDs []int64, saveEditions editionsCallback) (map[int64]loadedWork, error)
 }
 
-// _warmTimeout bounds how long a search waits for its hits' works, and how
-// long a hit's author load may run on after the search answered.
-const _warmTimeout = 15 * time.Second
-
-// _searchAuthorWait is how long a search waits for its hits' authors. Hits
-// whose author has not loaded by then are left out of this answer, so the
+// _searchAuthorWait is how long a search warms its hits' authors and works.
+// Hits whose author has not loaded by then are left out of this answer, so the
 // client never asks for an author that is still loading: Bookshelf asks for
 // every hit's author one at a time, and a broad query by many new authors took
-// it over a minute (murphy360/tome#226). Their loads go on, so asking again
-// shows them.
+// it over a minute (murphy360/tome#226). Loads still running then are
+// cancelled, so they do not hold the interactive lane's tokens from the next
+// search; warming the works has started background loads of the same authors,
+// so asking again later shows more hits.
 const _searchAuthorWait = 4 * time.Second
 
 // warmSearch loads what a client looks up right after a search, before the
@@ -608,19 +606,15 @@ const _searchAuthorWait = 4 * time.Second
 // 2026-11-30 (murphy360/tome#224). Started first, the interactive loads are
 // the ones the background work joins.
 //
-// It returns the hits to answer with: those whose author loaded (or failed)
-// within searchAuthorWait (_searchAuthorWait), or every hit if none did.
+// It returns the hits to answer with: those whose author loaded (or is known
+// not to exist) within searchAuthorWait (_searchAuthorWait), or every hit if
+// none did.
 func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) []SearchResource {
 	if _, ok := c.getter.(workBatchGetter); !ok || len(results) == 0 {
 		return results
 	}
-	deadline := time.Now().Add(c.searchAuthorWait)
-	worksCtx, cancel := context.WithTimeout(ctx, _warmTimeout)
+	warmCtx, cancel := context.WithTimeout(ctx, c.searchAuthorWait)
 	defer cancel()
-
-	// An author load outlives the search: a lookup that joined it must not see
-	// it cancelled when the search answers. It keeps the search's lane.
-	authorCtx, cancelAuthors := context.WithTimeout(context.WithoutCancel(ctx), _warmTimeout)
 
 	var (
 		wg      sync.WaitGroup
@@ -635,30 +629,30 @@ func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) [
 		}
 		seen[authorID] = true
 		wg.Go(func() {
-			if _, _, err := c.GetAuthor(authorCtx, authorID); err == nil {
+			_, _, err := c.GetAuthor(warmCtx, authorID)
+			if err == nil {
 				c.metrics.searchWarmedAuthorInc()
 			}
-			mu.Lock()
-			settled[authorID] = true
-			mu.Unlock()
+			// A load that timed out or was refused is not settled: the
+			// client's own lookup would load the author again, slowly.
+			if err == nil || errors.Is(err, errNotFound) {
+				mu.Lock()
+				settled[authorID] = true
+				mu.Unlock()
+			}
 		})
 	}
-	allSettled := make(chan struct{})
+	allLoaded := make(chan struct{})
 	go func() {
 		wg.Wait()
-		cancelAuthors()
-		close(allSettled)
+		close(allLoaded)
 	}()
 
-	c.warmWorks(worksCtx, results)
+	c.warmWorks(warmCtx, results)
 
-	wait := time.NewTimer(time.Until(deadline))
-	defer wait.Stop()
 	select {
-	case <-allSettled:
-		return results
-	case <-wait.C:
-	case <-ctx.Done():
+	case <-allLoaded:
+	case <-warmCtx.Done():
 	}
 
 	mu.Lock()
