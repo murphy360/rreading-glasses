@@ -364,9 +364,9 @@ covers, so a client would need one more lookup per book.
 - `Series` is every series the book is in, so a client can see which numbered
   series make up an unnumbered umbrella.
 - One request (one token) per 250 books, so an umbrella of 1,239 books costs
-  5. Pages go on until Hardcover's count is reached or a page is empty, since
-  Hardcover may cap a page; a series whose count holds books the filter leaves
-  out costs one empty page more. The query starts from `book_series`, so it nests no deeper than the
+  5. Pages go on until one is shorter than asked. Hardcover's `books_count`
+  is no guide: The Horus Heresy counts 93 books but has over 280 rows
+  (translations, editions, unnumbered stories). The query starts from `book_series`, so it nests no deeper than the
   other queries. Answers are kept about 3 days (not found ones like books).
   `DELETE` refreshes one. 404 for a series with no books, 501 on the Goodreads
   build.

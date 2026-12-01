@@ -145,28 +145,28 @@ func TestSeriesBooks(t *testing.T) {
 	     "Series": [{"ForeignId": 503, "Name": "The Horus Heresy", "Position": null, "BooksCount": 93}]}
 	  ]
 	}`, rec.Body.String())
-	// Hardcover counts 93 books, so a short page is not taken as the last:
-	// the empty page after it is.
-	assert.Equal(t, int64(2), f.requests.Load())
+	// A short page is the last.
+	assert.Equal(t, int64(1), f.requests.Load())
 
 	// Cached: asking again asks Hardcover nothing.
 	assert.Equal(t, http.StatusOK, getPath(mux, "/series/503/books").Code)
-	assert.Equal(t, int64(2), f.requests.Load())
+	assert.Equal(t, int64(1), f.requests.Load())
 
 	// DELETE drops the cached answer.
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/series/503/books", nil))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, http.StatusOK, getPath(mux, "/series/503/books").Code)
-	assert.Equal(t, int64(4), f.requests.Load())
+	assert.Equal(t, int64(2), f.requests.Load())
 
 	assert.Equal(t, http.StatusBadRequest, getPath(mux, "/series/abc/books").Code)
 }
 
 func TestSeriesBooksPages(t *testing.T) {
 	t.Parallel()
-	// A full first page, then a short one: an umbrella of 252 unnumbered
-	// books. Its count is reached, so no third page is asked for.
+	// A full first page, then a short one: a series of 252 unnumbered rows.
+	// Hardcover counts only 93 books, which must not stop the pages early
+	// (The Horus Heresy has over 280 rows).
 	f, mux := newSeriesBooksMux(t, func(offset int64) string {
 		n := _seriesBooksPage
 		if offset > 0 {
@@ -177,7 +177,7 @@ func TestSeriesBooksPages(t *testing.T) {
 			id := offset + int64(i) + 1
 			rows = append(rows, fmt.Sprintf(`{"position": null, "details": "", "featured": false, "book": {
 			  "id": %d, "title": "Book %d", "release_date": "", "cached_image": null, "compilation": false,
-			  "contributions": [], "book_series": [{"position": null, "series": {"id": 501, "name": "Warhammer 40,000", "books_count": 252}}]}}`, id, id))
+			  "contributions": [], "book_series": [{"position": null, "series": {"id": 501, "name": "Warhammer 40,000", "books_count": 93}}]}}`, id, id))
 		}
 		return "[" + strings.Join(rows, ",") + "]"
 	})
