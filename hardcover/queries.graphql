@@ -349,3 +349,51 @@ query GetWorks($ids: [Int!]!) {
     }
   }
 }
+
+# GetSeriesBooks lists one page of a series' books, for GET
+# /series/{id}/books. It starts from book_series, not series_by_pk, so it
+# nests no deeper than the other queries here. Each book comes with its
+# credits and every series it is in, so a client can also see which series an
+# umbrella series ("Warhammer 40,000") is made of. Numbered books come first,
+# the featured one of each position before the others, then the most read.
+query GetSeriesBooks($seriesID: Int!, $limit: Int!, $offset: Int!) {
+  book_series(
+    limit: $limit
+    offset: $offset
+    where: {
+      series_id: { _eq: $seriesID }
+      book: { book_status_id: { _eq: "1" } }
+    }
+    order_by: [
+      { position: asc_nulls_last }
+      { featured: desc }
+      { book: { users_read_count: desc } }
+      { book_id: asc }
+    ]
+  ) {
+    # Null when the book is in the series but not numbered.
+    # @genqlient(pointer: true)
+    position
+    details
+    featured
+    book {
+      id
+      title
+      release_date
+      cached_image(path: "url")
+      compilation
+      contributions {
+        ...EditionContribution
+      }
+      book_series {
+        # @genqlient(pointer: true)
+        position
+        series {
+          id
+          name
+          books_count
+        }
+      }
+    }
+  }
+}

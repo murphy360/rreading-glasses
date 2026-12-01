@@ -346,6 +346,38 @@
                 }
             }
         },
+        "/series/{seriesId}/books": {
+            "get": {
+                "description": "Fork, Hardcover build only. Lists the series' books: numbered ones by position, one per position (the featured one, else the most read), then the unnumbered ones. Each book has its authors, release date, cover and every series it is in. One request to Hardcover per 250 books; kept for about 3 days. Returns 501 on the Goodreads build. DELETE refreshes the cached entry.",
+                "summary": "Every book of a series, in order",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Series ID",
+                        "name": "seriesId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal.SeriesBooksResource"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request"
+                    },
+                    "404": {
+                        "description": "Not Found"
+                    },
+                    "501": {
+                        "description": "Not Implemented"
+                    }
+                }
+            }
+        },
         "/work/{workId}": {
             "get": {
                 "description": "Confusingly a work's metadata is actually just the \"best\" edition's metadata.",
@@ -583,6 +615,70 @@
             "properties": {
                 "id": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal.SeriesBookResource": {
+            "type": "object",
+            "properties": {
+                "Authors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "Compilation": {
+                    "type": "boolean"
+                },
+                "Details": {
+                    "description": "Hardcover's own label for the position, such as \"1-3\".",
+                    "type": "string"
+                },
+                "ForeignId": {
+                    "description": "Work ID, as on /work/{id}.",
+                    "type": "integer"
+                },
+                "ImageUrl": {
+                    "type": "string"
+                },
+                "Position": {
+                    "description": "Null when the book is not numbered in the series.",
+                    "type": "number"
+                },
+                "ReleaseDate": {
+                    "type": "string"
+                },
+                "Series": {
+                    "description": "Every series the book is in, this one included.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal.BookSeriesEntryResource"
+                    }
+                },
+                "Title": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal.SeriesBooksResource": {
+            "type": "object",
+            "properties": {
+                "Books": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/internal.SeriesBookResource"
+                    }
+                },
+                "BooksCount": {
+                    "description": "Hardcover's count, duplicates included.",
+                    "type": "integer"
+                },
+                "ForeignId": {
+                    "description": "Series ID, as on /series/{id}.",
+                    "type": "integer"
+                },
+                "Name": {
+                    "type": "string"
                 }
             }
         },

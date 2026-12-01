@@ -332,6 +332,48 @@ refreshes it. 404 when no hit fits, 501 on the Goodreads build.
 It is one new file (`internal/bookseries.go`), one query and one route, and
 could be offered upstream on its own. Not offered; the owner decides.
 
+## Every book of a series (Hardcover build)
+
+Tome (murphy360/tome#228) shows every book of a series, owned or not, and the
+series a "universe" such as Warhammer 40,000 is made of. Upstream's
+`/series/{id}` gives only work ids and positions, with no titles, authors or
+covers, so a client would need one more lookup per book.
+
+`GET /series/{id}/books` lists the series' books in order:
+
+```json
+{
+  "ForeignId": 503, "Name": "The Horus Heresy", "BooksCount": 93,
+  "Books": [
+    {"ForeignId": 7001, "Title": "Horus Rising", "Position": 1, "Details": "1",
+     "Authors": ["Dan Abnett"], "ReleaseDate": "2006-04-25",
+     "ImageUrl": "https://...", "Compilation": false,
+     "Series": [
+       {"ForeignId": 501, "Name": "Warhammer 40,000", "Position": null, "BooksCount": 1239},
+       {"ForeignId": 503, "Name": "The Horus Heresy", "Position": 1, "BooksCount": 93}
+     ]}
+  ]
+}
+```
+
+- Numbered books come first, by position, one per position: the featured one,
+  else the most read. Hardcover keeps translations and other duplicates at the
+  same position. Unnumbered books follow, most read first.
+- `Authors` are the credits with no role (or "Author"). With none, every
+  credit counts.
+- `Series` is every series the book is in, so a client can see which numbered
+  series make up an unnumbered umbrella.
+- One request (one token) per 250 books, so an umbrella of 1,239 books costs
+  5. Pages go on until Hardcover's count is reached or a page is empty, since
+  Hardcover may cap a page; a series whose count holds books the filter leaves
+  out costs one empty page more. The query starts from `book_series`, so it nests no deeper than the
+  other queries. Answers are kept about 3 days (not found ones like books).
+  `DELETE` refreshes one. 404 for a series with no books, 501 on the Goodreads
+  build.
+
+It is one new file (`internal/seriesbooks.go`), one query and one route, and
+could be offered upstream on its own. Not offered; the owner decides.
+
 ## Where it runs
 
 One self-hosted instance with its own Postgres serves the owner's Bookshelf
