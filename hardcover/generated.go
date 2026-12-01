@@ -2048,6 +2048,184 @@ type GetSearchHitsResponse struct {
 // GetBooks returns GetSearchHitsResponse.Books, and is useful for accessing the field via an interface.
 func (v *GetSearchHitsResponse) GetBooks() []GetSearchHitsBooks { return v.Books }
 
+// GetSeriesBooksBook_series includes the requested fields of the GraphQL type book_series.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "book_series"
+type GetSeriesBooksBook_series struct {
+	Position *float32 `json:"position"`
+	Details  string   `json:"details"`
+	Featured bool     `json:"featured"`
+	// An object relationship
+	Book GetSeriesBooksBook_seriesBookBooks `json:"book"`
+}
+
+// GetPosition returns GetSeriesBooksBook_series.Position, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_series) GetPosition() *float32 { return v.Position }
+
+// GetDetails returns GetSeriesBooksBook_series.Details, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_series) GetDetails() string { return v.Details }
+
+// GetFeatured returns GetSeriesBooksBook_series.Featured, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_series) GetFeatured() bool { return v.Featured }
+
+// GetBook returns GetSeriesBooksBook_series.Book, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_series) GetBook() GetSeriesBooksBook_seriesBookBooks { return v.Book }
+
+// GetSeriesBooksBook_seriesBookBooks includes the requested fields of the GraphQL type books.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "books"
+type GetSeriesBooksBook_seriesBookBooks struct {
+	Id           int64           `json:"id"`
+	Title        string          `json:"title"`
+	Release_date string          `json:"release_date"`
+	Cached_image json.RawMessage `json:"cached_image"`
+	Compilation  bool            `json:"compilation"`
+	// An array relationship
+	Contributions []GetSeriesBooksBook_seriesBookBooksContributions `json:"contributions"`
+	// An array relationship
+	Book_series []GetSeriesBooksBook_seriesBookBooksBook_series `json:"book_series"`
+}
+
+// GetId returns GetSeriesBooksBook_seriesBookBooks.Id, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetId() int64 { return v.Id }
+
+// GetTitle returns GetSeriesBooksBook_seriesBookBooks.Title, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetTitle() string { return v.Title }
+
+// GetRelease_date returns GetSeriesBooksBook_seriesBookBooks.Release_date, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetRelease_date() string { return v.Release_date }
+
+// GetCached_image returns GetSeriesBooksBook_seriesBookBooks.Cached_image, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetCached_image() json.RawMessage { return v.Cached_image }
+
+// GetCompilation returns GetSeriesBooksBook_seriesBookBooks.Compilation, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetCompilation() bool { return v.Compilation }
+
+// GetContributions returns GetSeriesBooksBook_seriesBookBooks.Contributions, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetContributions() []GetSeriesBooksBook_seriesBookBooksContributions {
+	return v.Contributions
+}
+
+// GetBook_series returns GetSeriesBooksBook_seriesBookBooks.Book_series, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooks) GetBook_series() []GetSeriesBooksBook_seriesBookBooksBook_series {
+	return v.Book_series
+}
+
+// GetSeriesBooksBook_seriesBookBooksBook_series includes the requested fields of the GraphQL type book_series.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "book_series"
+type GetSeriesBooksBook_seriesBookBooksBook_series struct {
+	Position *float32 `json:"position"`
+	// An object relationship
+	Series GetSeriesBooksBook_seriesBookBooksBook_seriesSeries `json:"series"`
+}
+
+// GetPosition returns GetSeriesBooksBook_seriesBookBooksBook_series.Position, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksBook_series) GetPosition() *float32 { return v.Position }
+
+// GetSeries returns GetSeriesBooksBook_seriesBookBooksBook_series.Series, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksBook_series) GetSeries() GetSeriesBooksBook_seriesBookBooksBook_seriesSeries {
+	return v.Series
+}
+
+// GetSeriesBooksBook_seriesBookBooksBook_seriesSeries includes the requested fields of the GraphQL type series.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "series"
+type GetSeriesBooksBook_seriesBookBooksBook_seriesSeries struct {
+	Id          int64  `json:"id"`
+	Name        string `json:"name"`
+	Books_count int64  `json:"books_count"`
+}
+
+// GetId returns GetSeriesBooksBook_seriesBookBooksBook_seriesSeries.Id, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksBook_seriesSeries) GetId() int64 { return v.Id }
+
+// GetName returns GetSeriesBooksBook_seriesBookBooksBook_seriesSeries.Name, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksBook_seriesSeries) GetName() string { return v.Name }
+
+// GetBooks_count returns GetSeriesBooksBook_seriesBookBooksBook_seriesSeries.Books_count, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksBook_seriesSeries) GetBooks_count() int64 {
+	return v.Books_count
+}
+
+// GetSeriesBooksBook_seriesBookBooksContributions includes the requested fields of the GraphQL type contributions.
+// The GraphQL type's documentation follows.
+//
+// columns and relationships of "contributions"
+type GetSeriesBooksBook_seriesBookBooksContributions struct {
+	EditionContribution `json:"-"`
+}
+
+// GetContribution returns GetSeriesBooksBook_seriesBookBooksContributions.Contribution, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksContributions) GetContribution() string {
+	return v.EditionContribution.Contribution
+}
+
+// GetAuthor returns GetSeriesBooksBook_seriesBookBooksContributions.Author, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksBook_seriesBookBooksContributions) GetAuthor() EditionContributionAuthorAuthors {
+	return v.EditionContribution.Author
+}
+
+func (v *GetSeriesBooksBook_seriesBookBooksContributions) UnmarshalJSON(b []byte) error {
+
+	if string(b) == "null" {
+		return nil
+	}
+
+	var firstPass struct {
+		*GetSeriesBooksBook_seriesBookBooksContributions
+		graphql.NoUnmarshalJSON
+	}
+	firstPass.GetSeriesBooksBook_seriesBookBooksContributions = v
+
+	err := json.Unmarshal(b, &firstPass)
+	if err != nil {
+		return err
+	}
+
+	err = json.Unmarshal(
+		b, &v.EditionContribution)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+type __premarshalGetSeriesBooksBook_seriesBookBooksContributions struct {
+	Contribution string `json:"contribution"`
+
+	Author EditionContributionAuthorAuthors `json:"author"`
+}
+
+func (v *GetSeriesBooksBook_seriesBookBooksContributions) MarshalJSON() ([]byte, error) {
+	premarshaled, err := v.__premarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(premarshaled)
+}
+
+func (v *GetSeriesBooksBook_seriesBookBooksContributions) __premarshalJSON() (*__premarshalGetSeriesBooksBook_seriesBookBooksContributions, error) {
+	var retval __premarshalGetSeriesBooksBook_seriesBookBooksContributions
+
+	retval.Contribution = v.EditionContribution.Contribution
+	retval.Author = v.EditionContribution.Author
+	return &retval, nil
+}
+
+// GetSeriesBooksResponse is returned by GetSeriesBooks on success.
+type GetSeriesBooksResponse struct {
+	// An array relationship
+	Book_series []GetSeriesBooksBook_series `json:"book_series"`
+}
+
+// GetBook_series returns GetSeriesBooksResponse.Book_series, and is useful for accessing the field via an interface.
+func (v *GetSeriesBooksResponse) GetBook_series() []GetSeriesBooksBook_series { return v.Book_series }
+
 // GetSeriesResponse is returned by GetSeries on success.
 type GetSeriesResponse struct {
 	// fetch data from the table: "series" using primary key columns
@@ -3234,6 +3412,22 @@ type __GetSearchHitsInput struct {
 // GetIds returns __GetSearchHitsInput.Ids, and is useful for accessing the field via an interface.
 func (v *__GetSearchHitsInput) GetIds() []int64 { return v.Ids }
 
+// __GetSeriesBooksInput is used internally by genqlient
+type __GetSeriesBooksInput struct {
+	SeriesID int64 `json:"seriesID"`
+	Limit    int64 `json:"limit"`
+	Offset   int64 `json:"offset"`
+}
+
+// GetSeriesID returns __GetSeriesBooksInput.SeriesID, and is useful for accessing the field via an interface.
+func (v *__GetSeriesBooksInput) GetSeriesID() int64 { return v.SeriesID }
+
+// GetLimit returns __GetSeriesBooksInput.Limit, and is useful for accessing the field via an interface.
+func (v *__GetSeriesBooksInput) GetLimit() int64 { return v.Limit }
+
+// GetOffset returns __GetSeriesBooksInput.Offset, and is useful for accessing the field via an interface.
+func (v *__GetSeriesBooksInput) GetOffset() int64 { return v.Offset }
+
 // __GetSeriesInput is used internally by genqlient
 type __GetSeriesInput struct {
 	SeriesID int64 `json:"seriesID"`
@@ -3906,6 +4100,77 @@ func GetSeries(
 	}
 
 	data_ = &GetSeriesResponse{}
+	resp_ := &graphql.Response{Data: data_}
+
+	err_ = client_.MakeRequest(
+		ctx_,
+		req_,
+		resp_,
+	)
+
+	return data_, err_
+}
+
+// The query executed by GetSeriesBooks.
+const GetSeriesBooks_Operation = `
+query GetSeriesBooks ($seriesID: Int!, $limit: Int!, $offset: Int!) {
+	book_series(limit: $limit, offset: $offset, where: {series_id:{_eq:$seriesID},book:{book_status_id:{_eq:"1"}}}, order_by: [{position:asc_nulls_last},{featured:desc},{book:{users_read_count:desc}},{book_id:asc}]) {
+		position
+		details
+		featured
+		book {
+			id
+			title
+			release_date
+			cached_image(path: "url")
+			compilation
+			contributions {
+				... EditionContribution
+			}
+			book_series {
+				position
+				series {
+					id
+					name
+					books_count
+				}
+			}
+		}
+	}
+}
+fragment EditionContribution on contributions {
+	contribution
+	author {
+		id
+		name
+	}
+}
+`
+
+// GetSeriesBooks lists one page of a series' books, for GET
+// /series/{id}/books. It starts from book_series, not series_by_pk, so it
+// nests no deeper than the other queries here. Each book comes with its
+// credits and every series it is in, so a client can also see which series an
+// umbrella series ("Warhammer 40,000") is made of. Numbered books come first,
+// the featured one of each position before the others, then the most read.
+func GetSeriesBooks(
+	ctx_ context.Context,
+	client_ graphql.Client,
+	seriesID int64,
+	limit int64,
+	offset int64,
+) (data_ *GetSeriesBooksResponse, err_ error) {
+	req_ := &graphql.Request{
+		OpName: "GetSeriesBooks",
+		Query:  GetSeriesBooks_Operation,
+		Variables: &__GetSeriesBooksInput{
+			SeriesID: seriesID,
+			Limit:    limit,
+			Offset:   offset,
+		},
+	}
+
+	data_ = &GetSeriesBooksResponse{}
 	resp_ := &graphql.Response{Data: data_}
 
 	err_ = client_.MakeRequest(
