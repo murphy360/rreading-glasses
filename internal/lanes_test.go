@@ -373,7 +373,7 @@ func TestSearchLoadsHitsInOneRequest(t *testing.T) {
 		{BookID: 40, WorkID: 4, Author: SearchResourceAuthor{ID: 400}},
 	}, results, "in Hardcover's order, the canonical work for 2, the cached work for 4")
 	assert.Equal(t, []string{
-		"Search &{snow crash}",
+		"Search &{snow crash 40}",
 		"GetSearchHits &{[1 2 3 5]}",
 		"GetSearchHits &{[20]}",
 		"GetWorks &{[1 20]}",
@@ -408,4 +408,44 @@ func counterValue(t *testing.T, c prometheus.Counter) float64 {
 	m := &dto.Metric{}
 	require.NoError(t, c.Write(m))
 	return m.GetCounter().GetValue()
+}
+
+// TestSearchLimit checks the page size a search asks Hardcover for: 40 by
+// default, RG_SEARCH_LIMIT when set (murphy360/tome#226).
+func TestSearchLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  int64
+	}{
+		{name: "default", limit: -1, want: DefaultSearchLimit},
+		{name: "set", limit: 25, want: 25},
+		{name: "zero keeps the default", limit: 0, want: DefaultSearchLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var perPage int64
+			gql := funcClient(func(req *graphql.Request) (string, error) {
+				if req.OpName != "Search" {
+					return "", fmt.Errorf("unexpected %s", req.OpName)
+				}
+				perPage = req.Variables.(interface{ GetPerPage() int64 }).GetPerPage()
+				return `{"search": {"ids": []}}`, nil
+			})
+
+			g, err := NewHardcoverGetter(newMemoryCache(), gql)
+			require.NoError(t, err)
+			if tc.limit >= 0 {
+				g.SetSearchLimit(tc.limit)
+			}
+
+			results, err := g.Search(t.Context(), "warhammer 40,000")
+			require.NoError(t, err)
+			assert.Empty(t, results)
+			assert.Equal(t, tc.want, perPage)
+		})
+	}
 }

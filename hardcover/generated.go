@@ -3276,11 +3276,15 @@ func (v *__GetWorksInput) GetIds() []int64 { return v.Ids }
 
 // __SearchInput is used internally by genqlient
 type __SearchInput struct {
-	Query string `json:"query"`
+	Query   string `json:"query"`
+	PerPage int64  `json:"perPage"`
 }
 
 // GetQuery returns __SearchInput.Query, and is useful for accessing the field via an interface.
 func (v *__SearchInput) GetQuery() string { return v.Query }
+
+// GetPerPage returns __SearchInput.PerPage, and is useful for accessing the field via an interface.
+func (v *__SearchInput) GetPerPage() int64 { return v.PerPage }
 
 // __SearchNarratorsInput is used internally by genqlient
 type __SearchNarratorsInput struct {
@@ -4232,23 +4236,27 @@ func GetWorks(
 
 // The query executed by Search.
 const Search_Operation = `
-query Search ($query: String!) {
-	search(query: $query, per_page: 15, query_type: "book", fields: "title,isbns,series_names,author_names,alternative_titles", weights: "5,1,3,5,1", sort: "ratings_count:desc,_text_match:desc") {
+query Search ($query: String!, $perPage: Int!) {
+	search(query: $query, per_page: $perPage, query_type: "book", fields: "title,isbns,series_names,author_names,alternative_titles", weights: "5,1,3,5,1", sort: "ratings_count:desc,_text_match:desc") {
 		ids
 	}
 }
 `
 
+// Search finds works for a query. perPage is the most hits it returns
+// (RG_SEARCH_LIMIT); they all load in one GetSearchHits request.
 func Search(
 	ctx_ context.Context,
 	client_ graphql.Client,
 	query string,
+	perPage int64,
 ) (data_ *SearchResponse, err_ error) {
 	req_ := &graphql.Request{
 		OpName: "Search",
 		Query:  Search_Operation,
 		Variables: &__SearchInput{
-			Query: query,
+			Query:   query,
+			PerPage: perPage,
 		},
 	}
 

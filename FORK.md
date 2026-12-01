@@ -63,6 +63,7 @@ The fork changes this. The Goodreads build does not use any of it.
 | Two lanes: requests a client waits on go ahead of background work, which keeps a reserve of tokens free. See "Interactive lane" below. | `internal/lanes.go`, `internal/graphql.go` (`WithLanes`), `internal/hclimit.go` (`SetReserve`) | `--hardcover-reserve`, `RG_HC_RESERVE` (two thirds of the burst); `--hardcover-interactive-wait`, `RG_HC_INTERACTIVE_WAIT` (20s) |
 | A search loads its hits in one request (one token) instead of a work and an edition request per hit (about 31 tokens for 15 hits) | `internal/hardcover.go` (`Search`, query `GetSearchHits`) | always on for Hardcover |
 | A search warms its hits' authors and works (8 works to a query) before it answers, so the lookups a client makes next come from the cache. See "Search warms its works" below. | `internal/controller.go` (`warmSearch`, `warmWorks`), `internal/hardcover.go` (`getWorks`, query `GetWorks`) | always on for Hardcover |
+| A search returns up to 40 hits (upstream asks for 15). They load in one request, so more hits cost no more tokens, and a broad query such as a fictional universe finds more of its books. `GET /book/series` still asks for 5. | `internal/hardcover.go` (`Search`, `SetSearchLimit`), query `Search` | `--search-limit`, `RG_SEARCH_LIMIT` (40) |
 
 Prometheus metrics on `/metrics`:
 
