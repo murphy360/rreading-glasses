@@ -103,6 +103,9 @@ type Controller struct {
 	// searchAuthorWait is how long a search waits for its hits' authors
 	// (_searchAuthorWait; shorter in tests).
 	searchAuthorWait time.Duration
+	// searchNewAuthors is how many uncached authors a search warms
+	// (_searchNewAuthors).
+	searchNewAuthors int
 }
 
 // ControllerOption configures a Controller.
@@ -207,6 +210,7 @@ func NewController(cache cache[[]byte], getter getter, persister persister, reg 
 		refreshC: make(chan refreshAuthor),
 
 		searchAuthorWait: _searchAuthorWait,
+		searchNewAuthors: _searchNewAuthors,
 	}
 	if persister != nil {
 		c.persister = persister
@@ -594,6 +598,14 @@ type workBatchGetter interface {
 // so asking again later shows more hits.
 const _searchAuthorWait = 4 * time.Second
 
+// _searchNewAuthors is how many authors that are not cached yet a search
+// warms. Each costs two or three tokens of Hardcover's bucket (30 on the
+// Supporter plan, refilled at one a second), so warming every new author of a
+// broad query emptied the bucket and the next search waited for tokens. Hits
+// by the authors after these are left out, like hits whose author did not load
+// in time; cached authors are free and always kept.
+const _searchNewAuthors = 8
+
 // warmSearch loads what a client looks up right after a search, before the
 // search answers: each hit's author and each hit's work. Bookshelf asks for
 // every hit's author (GET /author/{id}) and then every hit's work.
@@ -608,7 +620,7 @@ const _searchAuthorWait = 4 * time.Second
 //
 // It returns the hits to answer with: those whose author loaded (or is known
 // not to exist) within searchAuthorWait (_searchAuthorWait), or every hit if
-// none did.
+// none did. Only the first searchNewAuthors uncached authors are warmed.
 func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) []SearchResource {
 	if _, ok := c.getter.(workBatchGetter); !ok || len(results) == 0 {
 		return results
@@ -622,12 +634,19 @@ func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) [
 		settled = map[int64]bool{}
 	)
 	seen := map[int64]bool{}
+	newAuthors := 0
 	for _, r := range results {
 		authorID := r.Author.ID
 		if authorID == 0 || seen[authorID] || unknownAuthor(authorID) {
 			continue
 		}
 		seen[authorID] = true
+		if _, ttl, ok := c.cache.GetWithTTL(ctx, AuthorKey(authorID)); !ok || ttl <= 0 {
+			if newAuthors >= c.searchNewAuthors {
+				continue // Not warmed, so its hits are left out.
+			}
+			newAuthors++
+		}
 		wg.Go(func() {
 			_, _, err := c.GetAuthor(warmCtx, authorID)
 			if err == nil {

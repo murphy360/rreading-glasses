@@ -211,6 +211,7 @@ func newWarmTestServer(t *testing.T, fake *fakeHCWorks, warm bool) http.Handler 
 	}
 	ctrl, err := NewController(cache, g, nil, nil)
 	require.NoError(t, err)
+	ctrl.searchNewAuthors = 10 // Every hit's author, so both servers answer the same works.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go ctrl.Run(ctx)
@@ -350,6 +351,60 @@ func (f ctxFuncClient) MakeRequest(ctx context.Context, req *graphql.Request, re
 		return err
 	}
 	return json.Unmarshal([]byte(data), resp.Data)
+}
+
+// TestSearchWarmsFewNewAuthors checks that a search warms only the first
+// searchNewAuthors uncached authors, in hit order, and leaves out the hits of
+// the others; a cached author is always kept (murphy360/tome#226).
+func TestSearchWarmsFewNewAuthors(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	loaded := []int64{}
+	gql := ctxFuncClient(func(ctx context.Context, op string, vars any) (string, error) {
+		switch op {
+		case "Search":
+			return `{"search": {"ids": [1, 2, 3, 4]}}`, nil
+		case "GetSearchHits":
+			// Authors 101, 102 and 103 are new; 104 is cached.
+			return `{"books": [` + searchHitJSON(1, 0, 1001, 101) + `,` + searchHitJSON(2, 0, 1002, 102) + `,` +
+				searchHitJSON(3, 0, 1003, 103) + `,` + searchHitJSON(4, 0, 1004, 104) + `]}`, nil
+		case "GetAuthorEditions":
+			b, _ := json.Marshal(vars)
+			var v struct {
+				ID int64 `json:"id"`
+			}
+			_ = json.Unmarshal(b, &v)
+			mu.Lock()
+			loaded = append(loaded, v.ID)
+			mu.Unlock()
+			return `{"authors_by_pk": null}`, nil
+		case "GetWorks":
+			return `{"books": []}`, nil
+		}
+		return "", fmt.Errorf("unexpected %s", op)
+	})
+
+	cache := newMemoryCache()
+	cache.Set(t.Context(), AuthorKey(104), _missing, time.Hour)
+	g, err := NewHardcoverGetter(cache, gql)
+	require.NoError(t, err)
+	ctrl, err := NewController(cache, g, nil, nil)
+	require.NoError(t, err)
+	ctrl.searchNewAuthors = 2
+	go ctrl.Run(t.Context())
+
+	results, err := ctrl.Search(WithLane(t.Context(), LaneInteractive), "dune")
+	require.NoError(t, err)
+	works := []int64{}
+	for _, r := range results {
+		works = append(works, r.WorkID)
+	}
+	assert.Equal(t, []int64{1, 2, 4}, works, "author 103 was not warmed")
+	mu.Lock()
+	slices.Sort(loaded)
+	assert.Equal(t, []int64{101, 102}, loaded, "only the first two new authors were loaded")
+	mu.Unlock()
 }
 
 // TestSearchLeavesOutHitsWhoseAuthorIsLoading checks that a search answers
