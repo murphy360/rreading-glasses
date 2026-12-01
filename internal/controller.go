@@ -28,25 +28,12 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Use lower values while we're beta testing.
-var (
-	_authorTTL = 7 * 24 * time.Hour // 7 days.
-	// _authorTTL  = 30 * 24 * time.Hour     // 1 month.
-
-	_workTTL = 14 * 24 * time.Hour // 2 weeks.
-	// _workTTL    = 30 * 24 * time.Hour     // 1 month.
-
-	_editionTTL = 28 * 24 * time.Hour // 1 month.
-	// _editionTTL = 6 * 30 * 24 * time.Hour // 6 months.
-
-	_seriesTTL = 14 * 24 * time.Hour // 2 weeks
-
-	// _missing is a sentinel value we cache for 404 responses.
-	_missing = []byte{0}
-
-	// _missingTTL is how long we'll wait before retrying a 404.
-	_missingTTL = 7 * 24 * time.Hour
-)
+// How long each kind of answer counts as fresh is set per controller (see
+// freshness and WithFreshness). Older answers are still served, and refreshed
+// in the background (see serveCached).
+//
+// _missing is a sentinel value we cache for 404 responses.
+var _missing = []byte{0}
 
 // unknownAuthor author corresponds to the "unknown" or "anonymous" authors
 // which always 404. The valid "unknown" author ID seems to be 4699102 instead.
@@ -106,6 +93,21 @@ type Controller struct {
 	// searchNewAuthors is how many uncached authors a search warms
 	// (_searchNewAuthors).
 	searchNewAuthors int
+
+	// ttl is how long each kind of answer counts as fresh.
+	ttl freshness
+	// now is the clock; tests replace it.
+	now func() time.Time
+
+	// revalC queues stale entries' background refreshes (see revalidate).
+	revalC chan revalidation
+	// revalG bounds how many refresh at once.
+	revalG errgroup.Group
+	// revalPending holds the keys queued or refreshing.
+	revalPending sync.Map
+	// revalFailed holds keys whose last refresh failed, with when to try
+	// again.
+	revalFailed sync.Map
 }
 
 // ControllerOption configures a Controller.
@@ -211,6 +213,10 @@ func NewController(cache cache[[]byte], getter getter, persister persister, reg 
 
 		searchAuthorWait: _searchAuthorWait,
 		searchNewAuthors: _searchNewAuthors,
+
+		ttl:    newFreshness(_defaultFresh, _defaultMissingTTL),
+		now:    time.Now,
+		revalC: make(chan revalidation),
 	}
 	if persister != nil {
 		c.persister = persister
@@ -218,6 +224,7 @@ func NewController(cache cache[[]byte], getter getter, persister persister, reg 
 
 	c.refreshG.SetLimit(30)
 	c.workG.SetLimit(25) // Sure why not.
+	c.revalG.SetLimit(_revalidateWorkers)
 
 	for _, opt := range opts {
 		opt(c)
@@ -368,7 +375,7 @@ func (c *Controller) GetWork(ctx context.Context, workID int64) ([]byte, time.Du
 func (c *Controller) GetAuthor(ctx context.Context, authorID int64) ([]byte, time.Duration, error) {
 	// The "unknown author" ID is never loadable, so we can short-circuit.
 	if unknownAuthor(authorID) {
-		return nil, _missingTTL, errNotFound
+		return nil, c.ttl.missing, errNotFound
 	}
 	p, err, _ := c.group.Do(AuthorKey(authorID), func() (any, error) {
 		return c.getAuthor(ctx, authorID)
@@ -452,18 +459,16 @@ func (c *Controller) setISBN(ctx context.Context, isbn isbn.ISBN, editionID int6
 }
 
 func (c *Controller) getBook(ctx context.Context, bookID int64) (ttlpair, error) {
-	workBytes, ttl, ok := c.cache.GetWithTTL(ctx, BookKey(bookID))
-	if ok && ttl > 0 {
-		if slices.Equal(workBytes, _missing) {
-			return ttlpair{}, errNotFound
-		}
-		return ttlpair{bytes: workBytes, ttl: ttl}, nil
-	}
+	return c.serveCached(ctx, BookKey(bookID), func(ctx context.Context, _ []byte) (ttlpair, error) {
+		return c.loadBook(ctx, bookID)
+	})
+}
 
-	// Cache miss.
+// loadBook loads a book from the getter and caches it.
+func (c *Controller) loadBook(ctx context.Context, bookID int64) (ttlpair, error) {
 	workBytes, workID, authorID, err := c.getter.GetBook(ctx, bookID, c.saveEditions)
 	if errors.Is(err, errNotFound) {
-		c.cache.Set(ctx, BookKey(bookID), _missing, _missingTTL)
+		c.cache.Set(ctx, BookKey(bookID), _missing, c.ttl.missing)
 		return ttlpair{}, err
 	}
 	if err != nil {
@@ -471,7 +476,7 @@ func (c *Controller) getBook(ctx context.Context, bookID int64) (ttlpair, error)
 		return ttlpair{}, err
 	}
 
-	ttl = fuzz(_editionTTL, 2.0)
+	ttl := fuzz(c.ttl.edition, 2.0)
 	c.cache.Set(ctx, BookKey(bookID), workBytes, ttl)
 
 	if workID > 0 {
@@ -509,33 +514,26 @@ func (c *Controller) getBook(ctx context.Context, bookID int64) (ttlpair, error)
 }
 
 func (c *Controller) getWork(ctx context.Context, workID int64) (ttlpair, error) {
-	cachedBytes, ttl, ok := c.cache.GetWithTTL(ctx, WorkKey(workID))
-	if ok && ttl > 0 {
-		if slices.Equal(cachedBytes, _missing) {
-			return ttlpair{}, errNotFound
+	return c.serveCached(ctx, WorkKey(workID), func(ctx context.Context, cachedBytes []byte) (ttlpair, error) {
+		workBytes, authorID, err := c.getter.GetWork(ctx, workID, c.saveEditions)
+		if errors.Is(err, errNotFound) {
+			c.cache.Set(ctx, WorkKey(workID), _missing, c.ttl.missing)
+			return ttlpair{}, err
 		}
-		return ttlpair{bytes: cachedBytes, ttl: ttl}, nil
-	}
+		if err != nil {
+			Log(ctx).Warn("problem getting work", "err", err, "workID", workID)
+			return ttlpair{}, err
+		}
 
-	// Cache miss.
-	workBytes, authorID, err := c.getter.GetWork(ctx, workID, c.saveEditions)
-	if errors.Is(err, errNotFound) {
-		c.cache.Set(ctx, WorkKey(workID), _missing, _missingTTL)
-		return ttlpair{}, err
-	}
-	if err != nil {
-		Log(ctx).Warn("problem getting work", "err", err, "workID", workID)
-		return ttlpair{}, err
-	}
-
-	return c.storeWork(ctx, workID, cachedBytes, workBytes, authorID), nil
+		return c.storeWork(ctx, workID, cachedBytes, workBytes, authorID), nil
+	})
 }
 
 // storeWork caches a work the getter loaded and ensures its editions and
 // author in the background. cachedBytes is the expired value, if any, which
 // is returned while the refresh completes.
 func (c *Controller) storeWork(ctx context.Context, workID int64, cachedBytes []byte, workBytes []byte, authorID int64) ttlpair {
-	ttl := fuzz(_workTTL, 1.5)
+	ttl := fuzz(c.ttl.work, 1.5)
 	c.cache.Set(ctx, WorkKey(workID), workBytes, ttl)
 
 	// Ensuring relationships doesn't block.
@@ -641,7 +639,9 @@ func (c *Controller) warmSearch(ctx context.Context, results []SearchResource) [
 			continue
 		}
 		seen[authorID] = true
-		if _, ttl, ok := c.cache.GetWithTTL(ctx, AuthorKey(authorID)); !ok || ttl <= 0 {
+		// A stale author is served at once, so only authors with nothing to
+		// serve count as new.
+		if classify(c.cache.GetWithTTL(ctx, AuthorKey(authorID))) == cacheMiss {
 			if newAuthors >= c.searchNewAuthors {
 				continue // Not warmed, so its hits are left out.
 			}
@@ -705,18 +705,15 @@ func (c *Controller) warmWorks(ctx context.Context, results []SearchResource) {
 		return
 	}
 
+	// Stale works are served at once and refreshed in the background when
+	// they are looked up, so only works with nothing to serve are warmed.
 	ids := []int64{}
-	expired := map[int64][]byte{}
 	for _, r := range results {
 		if r.WorkID == 0 {
 			continue
 		}
-		cached, ttl, ok := c.cache.GetWithTTL(ctx, WorkKey(r.WorkID))
-		if ok && ttl > 0 {
+		if classify(c.cache.GetWithTTL(ctx, WorkKey(r.WorkID))) != cacheMiss {
 			continue
-		}
-		if ok && !slices.Equal(cached, _missing) {
-			expired[r.WorkID] = cached
 		}
 		ids = append(ids, r.WorkID)
 	}
@@ -736,37 +733,32 @@ func (c *Controller) warmWorks(ctx context.Context, results []SearchResource) {
 			if cached, ttl, ok := c.cache.GetWithTTL(ctx, WorkKey(workID)); ok && ttl > 0 && !slices.Equal(cached, _missing) {
 				return ttlpair{bytes: cached, ttl: ttl}, nil
 			}
-			return c.storeWork(ctx, workID, expired[workID], w.bytes, w.authorID), nil
+			return c.storeWork(ctx, workID, nil, w.bytes, w.authorID), nil
 		})
 		c.metrics.searchWarmedInc()
 	}
 }
 
 func (c *Controller) getSeries(ctx context.Context, seriesID int64) ([]byte, error) {
-	seriesBytes, ttl, ok := c.cache.GetWithTTL(ctx, seriesKey(seriesID))
-	if ok && ttl > 0 {
-		if slices.Equal(seriesBytes, _missing) {
-			return nil, errNotFound
+	pair, err := c.serveCached(ctx, seriesKey(seriesID), func(ctx context.Context, _ []byte) (ttlpair, error) {
+		Log(ctx).Debug("getting series", "seriesID", seriesID)
+
+		series, err := c.getter.GetSeries(ctx, seriesID)
+		if err != nil {
+			Log(ctx).Warn("problem getting series", "seriesID", seriesID, "err", err)
+			return ttlpair{}, err
 		}
-		return seriesBytes, nil
-	}
 
-	Log(ctx).Debug("getting series", "seriesID", seriesID)
+		out, err := json.Marshal(series)
+		if err != nil {
+			return ttlpair{}, err
+		}
 
-	series, err := c.getter.GetSeries(ctx, seriesID)
-	if err != nil {
-		Log(ctx).Warn("problem getting series", "seriesID", seriesID, "err", err)
-		return nil, err
-	}
-
-	out, err := json.Marshal(series)
-	if err != nil {
-		return nil, err
-	}
-
-	c.cache.Set(ctx, seriesKey(seriesID), out, _seriesTTL)
-
-	return out, nil
+		ttl := fuzz(c.ttl.series, 1.5)
+		c.cache.Set(ctx, seriesKey(seriesID), out, ttl)
+		return ttlpair{bytes: out, ttl: ttl}, nil
+	})
+	return pair.bytes, err
 }
 
 func (c *Controller) saveEditions(grBooks ...workResource) {
@@ -829,7 +821,7 @@ func (c *Controller) saveEditions(grBooks ...workResource) {
 			if err != nil {
 				continue
 			}
-			c.cache.Set(ctx, BookKey(book.ForeignID), out, fuzz(_editionTTL, 2.0))
+			c.cache.Set(ctx, BookKey(book.ForeignID), out, fuzz(c.ttl.edition, 2.0))
 			grBookIDs = append(grBookIDs, book.ForeignID)
 		}
 
@@ -858,36 +850,44 @@ func (c *Controller) getAuthor(ctx context.Context, authorID int64) (ttlpair, er
 	// An author whose last refresh was incomplete is refreshed again even if
 	// its cache entry is still valid.
 	_, retry := c.retryAuthors.LoadAndDelete(authorID)
-
-	// If we're not refreshing then return the cached value as long as it's
-	// still valid.
-	cachedBytes, ttl, ok := c.cache.GetWithTTL(ctx, AuthorKey(authorID))
-	if ok && ttl > 0 && !retry {
+	if retry {
+		cachedBytes, ttl, ok := c.cache.GetWithTTL(ctx, AuthorKey(authorID))
 		if slices.Equal(cachedBytes, _missing) {
-			return ttlpair{}, errNotFound
+			cachedBytes = nil
 		}
-		return ttlpair{bytes: cachedBytes, ttl: ttl}, nil
+		pair, err := c.loadAuthor(ctx, authorID, cachedBytes)
+		if err != nil && !errors.Is(err, errNotFound) {
+			// Try again next time, and serve what we have meanwhile.
+			c.retryAuthors.Store(authorID, struct{}{})
+			if ok && len(cachedBytes) > 0 {
+				return ttlpair{bytes: cachedBytes, ttl: max(ttl, 0)}, nil
+			}
+		}
+		return pair, err
 	}
 
-	// Cache miss. Fetch new data.
+	// If we're not refreshing then return the cached value, fresh or stale.
+	// A stale author is refreshed in the background.
+	return c.serveCached(ctx, AuthorKey(authorID), func(ctx context.Context, cachedBytes []byte) (ttlpair, error) {
+		return c.loadAuthor(ctx, authorID, cachedBytes)
+	})
+}
+
+// loadAuthor loads an author from the getter, caches it and starts a refresh
+// of all its works. cachedBytes is the author's last known state, if any,
+// which is returned while the refresh completes.
+func (c *Controller) loadAuthor(ctx context.Context, authorID int64, cachedBytes []byte) (ttlpair, error) {
 	authorBytes, err := c.getter.GetAuthor(ctx, authorID)
 	if errors.Is(err, errNotFound) {
-		c.cache.Set(ctx, AuthorKey(authorID), _missing, _missingTTL)
+		c.cache.Set(ctx, AuthorKey(authorID), _missing, c.ttl.missing)
 		return ttlpair{}, err
 	}
 	if err != nil {
 		Log(ctx).Warn("problem getting author", "err", err, "authorID", authorID)
-		if retry {
-			// Try again next time, and serve what we have meanwhile.
-			c.retryAuthors.Store(authorID, struct{}{})
-			if ok && ttl > 0 && !slices.Equal(cachedBytes, _missing) {
-				return ttlpair{bytes: cachedBytes, ttl: ttl}, nil
-			}
-		}
 		return ttlpair{}, err
 	}
 
-	ttl = fuzz(_authorTTL, 1.5)
+	ttl := fuzz(c.ttl.author, 1.5)
 	c.cache.Set(ctx, AuthorKey(authorID), authorBytes, ttl)
 
 	// From here we'll prefer to use the last-known state. If this is the first
@@ -998,6 +998,9 @@ func (c *Controller) Run(ctx context.Context) {
 			)
 		}
 	}()
+
+	// Refresh stale entries in the background.
+	go c.runRevalidations(ctx)
 
 	// Retry any author refreshes that were in-flight when we last shut down.
 	go func() {
@@ -1164,7 +1167,7 @@ func (c *Controller) denormalizeEditions(ctx context.Context, workID int64, book
 	// We can't persist the shared buffer in the cache so clone it.
 	out := bytes.Clone(buf.Bytes())
 
-	c.cache.Set(ctx, WorkKey(workID), out, fuzz(_workTTL, 1.5))
+	c.cache.Set(ctx, WorkKey(workID), out, fuzz(c.ttl.work, 1.5))
 
 	// We modified the work, so the author also needs to be updated. Remove the
 	// relationship so it doesn't no-op during the denormalization.
@@ -1349,7 +1352,7 @@ func (c *Controller) denormalizeWorks(ctx context.Context, authorID int64, workI
 	// We can't persist the shared buffer in the cache so clone it.
 	out := bytes.Clone(buf.Bytes())
 
-	c.cache.Set(ctx, AuthorKey(authorID), out, fuzz(_authorTTL, 1.5))
+	c.cache.Set(ctx, AuthorKey(authorID), out, fuzz(c.ttl.author, 1.5))
 
 	return nil
 }

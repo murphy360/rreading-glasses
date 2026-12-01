@@ -621,7 +621,7 @@ func (h *Handler) getSeriesID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cacheFor(w, _seriesTTL, false)
+	cacheFor(w, h.ctrl.ttl.series, false)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
 }

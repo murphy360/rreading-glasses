@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/blampe/rreading-glasses/internal"
@@ -47,6 +48,27 @@ func (c *PGConfig) DSN() string {
 	}
 
 	return dsn
+}
+
+// CacheConfig configures how long cached answers count as fresh and how big
+// the cache may grow. Fork (murphy360/tome#231): answers are kept
+// indefinitely, served stale and refreshed in the background, and the least
+// recently read go first when the cache is over its size.
+type CacheConfig struct {
+	CacheFresh      time.Duration `default:"168h" env:"RG_CACHE_FRESH" help:"How long a cached answer counts as fresh. Older answers are still served, and refreshed in the background. Editions and a book's series stay fresh four times as long."`
+	CacheMissingTTL time.Duration `default:"24h" env:"RG_CACHE_MISSING_TTL" help:"How long a not found answer is kept before it is asked again."`
+	CacheMaxMB      int64         `default:"2048" env:"RG_CACHE_MAX_MB" help:"Most megabytes the Postgres cache keeps; the least recently read entries go first (0 for no limit)."`
+	CacheEvictEvery time.Duration `default:"1h" env:"RG_CACHE_EVICT_EVERY" help:"How often the cache's size is checked."`
+}
+
+// Options returns the controller options for the config.
+func (c *CacheConfig) Options() []internal.ControllerOption {
+	return []internal.ControllerOption{internal.WithFreshness(c.CacheFresh, c.CacheMissingTTL)}
+}
+
+// Maintain keeps the cache under its size in the background.
+func (c *CacheConfig) Maintain(ctx context.Context, cache *internal.LayeredCache) {
+	go cache.RunMaintenance(ctx, c.CacheMaxMB*1024*1024, c.CacheEvictEvery)
 }
 
 // LogConfig configures logging.

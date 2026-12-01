@@ -17,10 +17,6 @@ import (
 )
 
 const (
-	// _bookSeriesTTL is how long a book's series are kept. Series change
-	// rarely, and a client walks a whole library with this.
-	_bookSeriesTTL = 30 * 24 * time.Hour
-
 	// _bookSeriesCandidates is how many search hits are loaded to find the
 	// book. The best hits come first, so a few are enough.
 	_bookSeriesCandidates = 5
@@ -211,34 +207,34 @@ func (c *Controller) GetBookSeries(ctx context.Context, title, author string) ([
 
 	key := bookSeriesKey(title, author)
 	p, err, _ := c.group.Do(key, func() (any, error) {
-		cached, ttl, ok := c.cache.GetWithTTL(ctx, key)
-		if ok && ttl > 0 {
-			if slices.Equal(cached, _missing) {
-				return ttlpair{}, errNotFound
-			}
-			return ttlpair{bytes: cached, ttl: ttl}, nil
-		}
-
-		rsc, err := bg.GetBookSeries(ctx, title, author)
-		if errors.Is(err, errNotFound) {
-			c.cache.Set(ctx, key, _missing, _missingTTL)
-			return ttlpair{}, err
-		}
-		if err != nil {
-			Log(ctx).Warn("problem getting book series", "err", err, "title", title)
-			return ttlpair{}, err
-		}
-
-		out, err := json.Marshal(rsc)
-		if err != nil {
-			return ttlpair{}, err
-		}
-		ttl = fuzz(_bookSeriesTTL, 1.5)
-		c.cache.Set(ctx, key, out, ttl)
-		return ttlpair{bytes: out, ttl: ttl}, nil
+		return c.serveCached(ctx, key, func(ctx context.Context, _ []byte) (ttlpair, error) {
+			return c.loadBookSeries(ctx, bg, title, author)
+		})
 	})
 	pair := p.(ttlpair)
 	return pair.bytes, pair.ttl, err
+}
+
+// loadBookSeries looks a book's series up and caches them.
+func (c *Controller) loadBookSeries(ctx context.Context, bg bookSeriesGetter, title, author string) (ttlpair, error) {
+	key := bookSeriesKey(title, author)
+	rsc, err := bg.GetBookSeries(ctx, title, author)
+	if errors.Is(err, errNotFound) {
+		c.cache.Set(ctx, key, _missing, c.ttl.missing)
+		return ttlpair{}, err
+	}
+	if err != nil {
+		Log(ctx).Warn("problem getting book series", "err", err, "title", title)
+		return ttlpair{}, err
+	}
+
+	out, err := json.Marshal(rsc)
+	if err != nil {
+		return ttlpair{}, err
+	}
+	ttl := fuzz(c.ttl.bookSeries, 1.5)
+	c.cache.Set(ctx, key, out, ttl)
+	return ttlpair{bytes: out, ttl: ttl}, nil
 }
 
 // getBookSeries handles /book/series?title={title}&author={author}.

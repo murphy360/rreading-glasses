@@ -29,6 +29,7 @@ type server struct {
 	cmd.PGConfig
 	cmd.LogConfig
 	cmd.CloudflareConfig
+	cmd.CacheConfig
 
 	Port       int    `default:"8788" env:"PORT" help:"Port to serve traffic on."`
 	RPM        int    `default:"0" env:"RPM" help:"Maximum upstream requests per minute."`
@@ -91,10 +92,12 @@ func (s *server) Run() error {
 		return err
 	}
 
-	ctrl, err := internal.NewController(cache, getter, persister, reg)
+	ctrl, err := internal.NewController(cache, getter, persister, reg, s.Options()...)
 	if err != nil {
 		return err
 	}
+	s.Maintain(ctx, cache)
+
 	h := internal.NewHandler(ctrl)
 	mux := internal.NewMux(h, reg)
 
